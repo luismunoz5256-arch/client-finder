@@ -1,0 +1,142 @@
+// Pure logic: no page, no Google. Tested by core.test.js.
+(function (root) {
+  const M = 111320; // metres per degree of latitude
+
+  // ---- geometry: points are [lat, lng]; work in metres around an origin ----
+  const toXY = (p, o) => [(p[1] - o[1]) * M * Math.cos(o[0] * Math.PI / 180), (p[0] - o[0]) * M];
+  const toLL = (q, o) => [o[0] + q[1] / M, o[1] + q[0] / (M * Math.cos(o[0] * Math.PI / 180))];
+  function metres(a, b) { const [x, y] = toXY(b, a); return Math.hypot(x, y); }
+
+  function segDist(p, a, b) {
+    const dx = b[0] - a[0], dy = b[1] - a[1], L = dx * dx + dy * dy;
+    const t = L ? Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / L)) : 0;
+    return Math.hypot(p[0] - a[0] - t * dx, p[1] - a[1] - t * dy);
+  }
+  function inside(p, poly) {
+    let hit = false;
+    for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+      const a = poly[i], b = poly[j];
+      if ((a[1] > p[1]) !== (b[1] > p[1]) && p[0] < (b[0] - a[0]) * (p[1] - a[1]) / (b[1] - a[1]) + a[0]) hit = !hit;
+    }
+    return hit;
+  }
+  const STREET = 90; // how far from the drawn line still counts as "on the street"
+
+  // Distance in metres from a point to the zone; 0 = in it.
+  function zoneDist(xy, zone, o) {
+    const pts = zone.pts.map(p => toXY(p, o));
+    const street = zone.kind === 'street';
+    if (!street && inside(xy, pts)) return 0;
+    let d = Infinity;
+    const n = street ? pts.length - 1 : pts.length;
+    for (let i = 0; i < n; i++) d = Math.min(d, segDist(xy, pts[i], pts[(i + 1) % pts.length]));
+    return street ? Math.max(0, d - STREET) : d;
+  }
+  const inZone = (p, zone) => zoneDist(toXY(p, zone.pts[0]), zone, zone.pts[0]) === 0;
+
+  // Square tiles covering the zone. half = half the side, in metres.
+  function firstTiles(zone) {
+    const o = zone.pts[0], pts = zone.pts.map(p => toXY(p, o)), pad = zone.kind === 'street' ? STREET : 0;
+    const xs = pts.map(p => p[0]), ys = pts.map(p => p[1]);
+    const x0 = Math.min(...xs) - pad, x1 = Math.max(...xs) + pad, y0 = Math.min(...ys) - pad, y1 = Math.max(...ys) + pad;
+    const max = zone.kind === 'street' ? 500 : 2000;
+    const nx = Math.max(1, Math.ceil((x1 - x0) / max)), ny = Math.max(1, Math.ceil((y1 - y0) / max));
+    const half = Math.max((x1 - x0) / nx, (y1 - y0) / ny, 60) / 2, out = [];
+    for (let i = 0; i < nx; i++) for (let j = 0; j < ny; j++)
+      out.push({ x: x0 + (i + .5) * (x1 - x0) / nx, y: y0 + (j + .5) * (y1 - y0) / ny, half });
+    return out.filter(t => touches(t, zone, o));
+  }
+  const touches = (t, zone, o) => zoneDist([t.x, t.y], zone, o) <= t.half * Math.SQRT2;
+  const split = t => [[-1, -1], [1, -1], [-1, 1], [1, 1]].map(([a, b]) => ({ x: t.x + a * t.half / 2, y: t.y + b * t.half / 2, half: t.half / 2 }));
+
+  // Google returns at most 20 places per search, so a full answer means "there are more":
+  // cut that tile in four and ask again. search({lat,lng,radius}) -> [{id,lat,lng,...}]
+  async function sweep(zone, search, { tiles, maxCalls = 60, onProgress = () => {} } = {}) {
+    const o = zone.pts[0], found = new Map(), queue = tiles ? [...tiles] : firstTiles(zone);
+    let calls = 0, crowded = 0;
+    while (queue.length && calls < maxCalls) {
+      const t = queue.shift(), [lat, lng] = toLL([t.x, t.y], o);
+      let got;
+      try { got = await search({ lat, lng, radius: t.half * Math.SQRT2 }); }
+      catch (error) { return { places: [...found.values()], calls, left: [t, ...queue], crowded, error }; }
+      calls++;
+      for (const p of got) if (inZone([p.lat, p.lng], zone)) found.set(p.id, p);
+      if (got.length >= 20) {
+        if (t.half > 30) queue.push(...split(t).filter(s => touches(s, zone, o)));
+        else crowded++;
+      }
+      onProgress({ calls, found: found.size, left: queue.length });
+    }
+    return { places: [...found.values()], calls, left: queue, crowded };
+  }
+
+  // ---- chains ----
+  const norm = s => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/&/g, ' and ').replace(/['’`.]/g, '').replace(/[^a-z0-9]+/g, ' ').trim();
+  const CHAINS = `McDonald's|Burger King|Wendy's|Whataburger|Jack in the Box|Sonic Drive-In|Carl's Jr|Hardee's|Five Guys|In-N-Out|Dairy Queen|Arby's|Subway|Jimmy John's|Jersey Mike's|Firehouse Subs|Schlotzsky's|Quiznos|Taco Bell|Del Taco|Taco Cabana|Chipotle|Qdoba|Moe's Southwest|KFC|Popeyes|Church's|Chick-fil-A|Raising Cane's|Wingstop|Buffalo Wild Wings|Zaxby's|Wing Daddy's|Pizza Hut|Domino's|Little Caesars|Papa John's|Papa Murphy's|Marco's Pizza|CiCi's|Chuck E Cheese|Peter Piper Pizza|Blaze Pizza|Pieology|Mod Pizza|Starbucks|Dunkin|Dutch Bros|Krispy Kreme|Einstein Bros|Panera|Corner Bakery|Smoothie King|Jamba|Tropical Smoothie|Baskin Robbins|Cold Stone|Marble Slab|Crumbl|Nothing Bundt|Insomnia Cookies|Applebee's|Chili's|TGI Friday|Red Lobster|Olive Garden|LongHorn Steakhouse|Texas Roadhouse|Outback Steakhouse|Cheesecake Factory|Red Robin|Denny's|IHOP|Waffle House|Village Inn|Cracker Barrel|Golden Corral|Luby's|Furr's|BJ's Restaurant|Dave and Buster's|Hooters|Twin Peaks|Cheddar's|Carrabba's|Bonefish Grill|PF Chang's|Panda Express|Pei Wei|Genghis Grill|Freddy's Frozen|Culver's|Shake Shack|Long John Silver's|Captain D's|Dickey's|Rudy's Country Store|Famous Dave's|Pollo Loco|El Pollo Loco|Pluckers|First Watch|Mimi's|Marriott|Courtyard by|Hilton|Hampton Inn|DoubleTree|Embassy Suites|Homewood Suites|Home2 Suites|Tru by|Holiday Inn|Candlewood|Staybridge|Hyatt|Best Western|La Quinta|Days Inn|Super 8|Motel 6|Studio 6|Red Roof|Comfort Inn|Comfort Suites|Quality Inn|Sleep Inn|Econo Lodge|Extended Stay|Wyndham|Microtel|Ramada|Residence Inn|Fairfield|SpringHill|TownePlace|Aloft|Radisson|Baymont|Travelodge|Howard Johnson`.split('|').map(norm);
+  const isChain = name => { const n = norm(name); return CHAINS.some(c => n === c || n.startsWith(c + ' ')); };
+
+  // ---- visits ----
+  const RESULTS = {
+    client: 'Client', yes: 'Interested', maybe: 'Maybe', no: 'Not interested', back: 'Come back', new: 'Not visited'
+  };
+  const latest = rec => (rec && rec.visits || []).reduce((a, v) => !a || v.at >= a.at ? v : a, null);
+  const status = rec => { const v = latest(rec); return v ? v.result : 'new'; };
+  const pad2 = n => String(n).padStart(2, '0');
+  const day = (d = new Date()) => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+  const addDays = (s, n) => { const [y, m, d] = s.split('-').map(Number); return day(new Date(y, m - 1, d + n)); };
+
+  function stats(db, today) {
+    const recs = Object.values(db.places), all = recs.flatMap(r => r.visits), month = today.slice(0, 7);
+    const by = {}; for (const r of recs) if (r.visits.length) by[status(r)] = (by[status(r)] || 0) + 1;
+    return {
+      visited: recs.filter(r => r.visits.length).length, by,
+      monthVisits: all.filter(v => v.at.slice(0, 7) === month).length,
+      priceLists: recs.filter(r => r.visits.some(v => v.price)).length
+    };
+  }
+  function coverage(zone, db) {
+    const ids = (zone.ids || []).filter(i => !(db.places[i] && db.places[i].hidden));
+    return { total: ids.length, done: ids.filter(i => db.places[i] && db.places[i].visits.length).length };
+  }
+  const due = (db, today) => Object.entries(db.places).filter(([, r]) => r.follow && r.follow <= today && !r.hidden)
+    .sort((a, b) => a[1].follow < b[1].follow ? -1 : 1).map(([id]) => id);
+
+  // Short driving order: always the closest next stop.
+  function order(stops, from) {
+    const rest = [...stops], out = [];
+    let at = from || (rest[0] && [rest[0].lat, rest[0].lng]);
+    while (rest.length) {
+      let k = 0, best = Infinity;
+      rest.forEach((s, i) => { const d = metres(at, [s.lat, s.lng]); if (d < best) { best = d; k = i; } });
+      const [s] = rest.splice(k, 1); out.push(s); at = [s.lat, s.lng];
+    }
+    return out;
+  }
+
+  // Google allows saved coordinates for 30 days; the place ID and the user's own notes stay.
+  const DAYS30 = 30 * 864e5;
+  function expire(db, now) { for (const r of Object.values(db.places)) if (r.pos && now - r.pos.t > DAYS30) delete r.pos; return db; }
+
+  const blank = () => ({ v: 1, places: {}, zones: [], plan: { date: '', ids: [] }, usage: {}, opts: { groups: ['food', 'bar', 'cafe'], chains: false }, lastBackup: 0, dirty: 0 });
+
+  // Bring a backup in without losing anything already here.
+  function merge(db, add) {
+    if (!add || add.v !== 1 || typeof add.places !== 'object' || !add.places || !Array.isArray(add.zones)) throw new Error('This is not a backup from this app.');
+    for (const [id, r] of Object.entries(add.places)) {
+      if (!r || !Array.isArray(r.visits)) throw new Error('This backup is damaged.');
+    }
+    for (const [id, r] of Object.entries(add.places)) {
+      const mine = db.places[id];
+      if (!mine) { db.places[id] = r; continue; }
+      const seen = new Set(mine.visits.map(v => v.id));
+      mine.visits.push(...r.visits.filter(v => !seen.has(v.id)));
+      for (const k of ['label', 'contact', 'phone', 'follow', 'hidden', 'wants']) if (mine[k] === undefined || mine[k] === '') { if (r[k] !== undefined) mine[k] = r[k]; }
+    }
+    const zs = new Set(db.zones.map(z => z.id));
+    db.zones.push(...add.zones.filter(z => !zs.has(z.id)));
+    return db;
+  }
+
+  const api = { metres, inZone, firstTiles, sweep, norm, isChain, RESULTS, latest, status, day, addDays, stats, coverage, due, order, expire, blank, merge, STREET };
+  if (typeof module !== 'undefined') module.exports = api; else root.Core = api;
+})(typeof window !== 'undefined' ? window : globalThis);

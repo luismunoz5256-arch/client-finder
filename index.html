@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Client finder</title>
+<meta name="theme-color" content="#9e1b1b">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main>
+  <section id="v-map" class="view">
+    <div id="map"></div>
+    <div id="mapbar">
+      <div class="scroll" id="zonechips"></div>
+      <div class="scroll" id="filters"></div>
+    </div>
+    <div id="mapfoot"></div>
+  </section>
+  <section id="v-today" class="view page" hidden></section>
+  <section id="v-places" class="view page" hidden>
+    <h1>Places</h1>
+    <label for="q">Search by name, street or contact</label>
+    <input id="q" type="search" autocomplete="off">
+    <div class="scroll" id="listfilters"></div>
+    <div id="list"></div>
+  </section>
+  <section id="v-progress" class="view page" hidden></section>
+</main>
+<nav id="tabs">
+  <button data-v="map">Map</button><button data-v="today">Today</button><button data-v="places">Places</button><button data-v="progress">Progress</button>
+</nav>
+<div id="shade" hidden></div>
+<section id="sheet" role="dialog" aria-modal="true" tabindex="-1" hidden></section>
+<div id="toast" role="status" hidden></div>
+<script src="core.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
