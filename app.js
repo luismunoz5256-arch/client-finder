@@ -29,7 +29,7 @@ function save(changed = true) {
   if (storageBad) return false;
   if (changed) db.dirty = (db.dirty || 0) + 1;
   try { localStorage.setItem(STORE, JSON.stringify(db)); return true; }
-  catch (e) { toast('Could not save on this phone. Free up storage, then try again.'); return false; }
+  catch (e) { toast('Could not save on this device. Free up storage, then try again.'); return false; }
 }
 const rec = id => db.places[id] || (db.places[id] = { visits: [] });
 const key = () => localStorage.getItem(KEY) || '';
@@ -53,7 +53,8 @@ function h(tag, props = {}, ...kids) {
 }
 const btn = (text, onclick, cls = '', more = {}) => h('button', { type: 'button', className: cls, onclick, ...more }, text);
 const pressed = (text, on, onclick, cls = 'chip') => btn(text, onclick, cls, { 'aria-pressed': String(!!on) });
-const dot = s => h('span', { className: 'dot', style: `background:${COLORS[s]}`, 'aria-hidden': 'true' }, GLYPH[s]);
+const dot = (s, n) => h('span', { className: 'dot', style: `background:${COLORS[s]}`, 'aria-hidden': 'true' }, n && s === 'new' ? String(n) : GLYPH[s]);
+const wide = matchMedia('(min-width:900px)');
 const niceDay = s => { const [y, m, d] = s.split('-').map(Number); return new Date(y, m - 1, d).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' }); };
 let toastT;
 function toast(text, action, fn) {
@@ -170,9 +171,9 @@ function drawMap() {
   if (!map) return;
   const ids = new Set([...live.keys(), ...Object.keys(db.places)].filter(id => posOf(id) && wanted(id)));
   for (const [id, m] of markers) if (!ids.has(id)) { m.setMap(null); markers.delete(id); }
-  const plan = new Set(todayPlan());
+  const plan = new Map(todayPlan().map((id, i) => [id, i + 1]));
   for (const id of ids) {
-    const s = C.status(db.places[id]), p = posOf(id), big = plan.has(id), look = s + big;
+    const s = C.status(db.places[id]), p = posOf(id), big = plan.has(id), look = s + (plan.get(id) || '');
     let m = markers.get(id);
     if (!m) {
       m = new google.maps.Marker({ map, position: { lat: p.lat, lng: p.lng } });
@@ -182,8 +183,9 @@ function drawMap() {
     m.setTitle(`${nameOf(id)} (${C.RESULTS[s]})`);
     if (m.look !== look) {
       m.look = look;
-      m.setIcon({ path: 0, scale: s === 'new' ? (big ? 11 : 8) : (big ? 15 : 12), fillColor: COLORS[s], fillOpacity: 1, strokeColor: big ? '#d3e27a' : '#fff', strokeWeight: big ? 4 : 2 });
-      m.setLabel(GLYPH[s] ? { text: GLYPH[s], color: '#fff', fontWeight: '800', fontSize: '14px' } : null);
+      m.setIcon({ path: 0, scale: s === 'new' ? (big ? 14 : 8) : (big ? 15 : 12), fillColor: COLORS[s], fillOpacity: 1, strokeColor: big ? '#d3e27a' : '#fff', strokeWeight: big ? 4 : 2 });
+      const mark = GLYPH[s] || (big ? String(plan.get(id)) : '');
+      m.setLabel(mark ? { text: mark, color: '#fff', fontWeight: '800', fontSize: '14px' } : null);
     }
   }
   if (shape) { shape.setMap(null); shape = null; }
@@ -360,22 +362,23 @@ async function pickStops(z) {
   const picked = C.order(stops, start).slice(0, Math.max(1, STOPS - todayPlan().length)).map(s => s.id);
   picked.forEach(own); setPlan([...todayPlan(), ...picked]); go('today');
 }
-function item(id, extra) {
+function item(id, extra, n) {
   const r = db.places[id] || { visits: [] }, l = live.get(id), s = C.status(r), b = h('b', {}, nameOf(id) || 'Loading name…'), sub = h('span', { className: 'soft' }, [C.RESULTS[s], extra || (l ? l.address.split(',')[0] : ''), r.contact].filter(Boolean).join(' · '));
   if (!nameOf(id)) details(id).then(() => b.textContent = nameOf(id)).catch(() => b.textContent = r.contact ? `Place of ${r.contact}` : 'Name not available offline');
-  return h('button', { type: 'button', className: 'item', onclick: () => openPlace(id) }, dot(s), h('span', { className: 't' }, b, sub));
+  return h('button', { type: 'button', className: 'item', onclick: () => openPlace(id) }, dot(s, n), h('span', { className: 't' }, b, sub));
 }
 function renderToday() {
   const t = C.day(), plan = todayPlan(), due = C.due(db, t).filter(id => !plan.includes(id));
   const left = plan.filter(id => !(db.places[id] || { visits: [] }).visits.some(v => v.at === t)), ll = left.map(posOf).filter(Boolean);
   const route = ll.length > 1 && `https://www.google.com/maps/dir/?api=1&travelmode=driving&destination=${ll.at(-1).lat},${ll.at(-1).lng}&waypoints=${ll.slice(0, -1).slice(0, 9).map(p => p.lat + ',' + p.lng).join('%7C')}`;
-  $('v-today').replaceChildren(h('h1', {}, plan.length ? `${plan.length - left.length} of ${plan.length} stops done` : 'No stops planned today'),
-    !plan.length && h('p', {}, 'Open a zone on the map and tap Pick ' + STOPS + ' stops, or add places one at a time.') || '',
-    h('div', {}, plan.map((id, i) => h('div', { className: 'stop' }, item(id), btn('Up', () => { const p = [...plan]; p.splice(i - 1, 0, p.splice(i, 1)[0]); setPlan(p); }, '', { disabled: !i, 'aria-label': 'Move up' }), btn('Remove', () => togglePlan(id), 'plain')))),
-    h('div', { className: 'row' }, route ? h('a', { className: 'btn main', href: route, target: '_blank', rel: 'noopener' }, 'Drive the whole route') : '', plan.length ? '' : btn('Go to the map', () => go('map'), 'main'),
+  const ic = (label, text, fn, off) => btn(text, fn, 'ic', { disabled: off, 'aria-label': label, title: label });
+  $('v-today').replaceChildren(h('header', {}, h('p', { className: 'soft' }, niceDay(t)), h('h1', {}, plan.length ? `${plan.length - left.length} of ${plan.length} stops done` : 'Today')),
+    plan.length ? h('div', { className: 'card' }, plan.map((id, i) => h('div', { className: 'stop' }, item(id, '', i + 1), ic('Move up', '↑', () => { const p = [...plan]; p.splice(i - 1, 0, p.splice(i, 1)[0]); setPlan(p); }, !i), ic('Remove from today', '×', () => togglePlan(id)))))
+      : h('div', { className: 'empty' }, h('b', {}, 'No stops planned yet'), h('p', {}, `Open a zone on the map and tap Pick ${STOPS} stops, or add places one at a time.`), btn(wide.matches ? 'Choose a zone' : 'Go to the map', () => go('map'), 'main')),
+    h('div', { className: 'row' }, route ? h('a', { className: 'btn main', href: route, target: '_blank', rel: 'noopener' }, 'Drive the whole route') : '',
       left.length > 2 ? btn('Shortest order', async () => { const pos = await locate(true), st = left.filter(posOf).map(id => ({ id, lat: posOf(id).lat, lng: posOf(id).lng })); setPlan([...plan.filter(id => !left.includes(id)), ...C.order(st, pos).map(s => s.id), ...left.filter(id => !posOf(id))]); }) : ''),
-    h('h2', {}, due.length ? `${due.length} follow-up${due.length > 1 ? 's' : ''} due` : 'No follow-ups due'),
-    h('div', {}, due.map(id => h('div', { className: 'stop' }, item(id, 'Due ' + niceDay(db.places[id].follow)), btn('Add', () => togglePlan(id))))));
+    h('h2', {}, 'Follow-ups'),
+    due.length ? h('div', { className: 'card' }, due.map(id => h('div', { className: 'stop' }, item(id, 'Due ' + niceDay(db.places[id].follow)), btn('Add', () => togglePlan(id))))) : h('p', { className: 'soft' }, 'Nothing due. Follow-up dates you set on a visit show here.'));
 }
 
 // ---- places ----
@@ -390,7 +393,7 @@ function renderPlaces() {
     if (lf === 'new' && !db.opts.chains && C.isChain(nameOf(id))) return false;
     return !q || C.norm([nameOf(id), l.address, r.contact, r.phone, ...r.visits.map(v => v.notes)].join(' ')).includes(q);
   }).sort((a, b) => { const x = C.latest(db.places[a]), y = C.latest(db.places[b]); return (y ? y.at : '').localeCompare(x ? x.at : '') || nameOf(a).localeCompare(nameOf(b)); });
-  $('list').replaceChildren(...(ids.length ? ids.slice(0, shown).map(id => { const v = C.latest(db.places[id]); return item(id, v ? niceDay(v.at) : ''); }) : [h('p', { style: 'margin-top:20px' }, q ? 'Nothing matches that search.' : lf === 'new' ? 'Open a zone on the map to load places.' : 'Nothing here yet.')]),
+  $('list').replaceChildren(...(ids.length ? ids.slice(0, shown).map(id => { const v = C.latest(db.places[id]); return item(id, v ? niceDay(v.at) : ''); }) : [h('p', { className: 'empty' }, q ? 'Nothing matches that search.' : lf === 'new' ? 'Open a zone on the map to load places.' : 'Nothing here yet.')]),
     ids.length > shown ? btn('Show more', () => { shown += 40; renderPlaces(); }) : '', h('div', { className: 'row' }, btn('Add my old list', importList)), h('p', { className: 'soft' }, 'Business details from Google Maps'));
 }
 let qT; $('q').oninput = () => { clearTimeout(qT); qT = setTimeout(renderPlaces, 200); };
@@ -433,7 +436,7 @@ function renderProgress() {
   const s = C.stats(db, C.day()), u = db.usage.month === C.day().slice(0, 7) ? db.usage : {};
   const old = db.dirty > 0 && Date.now() - (db.lastBackup || 0) > 7 * 864e5 && s.visited > 0;
   $('v-progress').replaceChildren(h('h1', {}, `${s.visited} place${s.visited === 1 ? '' : 's'} visited`),
-    old ? h('div', { className: 'warn' }, 'Your visits are saved only on this phone. Save a backup to keep them safe.') : '',
+    old ? h('div', { className: 'warn' }, 'Your visits are saved only in this browser on this device. Save a backup to keep them safe.') : '',
     h('div', { className: 'figs' }, [[s.by.client || 0, 'clients'], [s.by.yes || 0, 'interested'], [s.monthVisits, 'visits this month'], [s.priceLists, 'have your price list']].map(([n, t]) => h('div', {}, h('b', {}, String(n)), t))),
     h('h2', {}, 'Zones'), h('div', {}, db.zones.length ? db.zones.map(z => { const c = C.coverage({ ids: visibleIds(z) }, db); return h('div', { className: 'zone' }, h('b', {}, z.name), h('div', { className: 'bar' }, h('i', { style: `width:${c.total ? 100 * c.done / c.total : 0}%` })), h('span', { className: 'soft' }, `${c.done} of ${c.total} visited `), btn('Open', () => { go('map'); if (z.id !== zoneId) pickZone(z.id); }, 'plain')); }) : h('p', {}, 'No zones yet. Draw one on the map.')),
     h('h2', {}, 'Backup'), h('p', {}, db.lastBackup ? `Last backup: ${new Date(db.lastBackup).toLocaleDateString('en-US')}` : 'No backup yet.'),
@@ -467,19 +470,21 @@ function setup(problem) {
     h('ol', {}, h('li', {}, 'Open ', h('a', { href: 'https://console.cloud.google.com/google/maps-apis', target: '_blank', rel: 'noopener' }, 'Google Maps Platform'), ' and create a project with billing.'), h('li', {}, 'Turn on Maps JavaScript API and Places API (New).'), h('li', {}, 'Create an API key. Limit it to those two APIs and to this website: ', h('b', { style: 'overflow-wrap:anywhere' }, location.origin + '/*')), h('li', {}, 'Paste the key here.')),
     h('label', { htmlFor: 'gkey' }, 'Google Maps key'), i,
     h('div', { className: 'row' }, btn(key() ? 'Save and try again' : 'Save key', () => { const v = i.value.trim() || key(); if (!v) return toast('Paste your key first.'); try { localStorage.setItem(KEY, v); } catch (e) { return toast('This browser is blocking storage.'); } location.reload(); }, 'main'), btn('Later', () => closeSheet())),
-    h('p', { className: 'soft' }, 'The key stays on this phone and is not in your backups.'));
+    h('p', { className: 'soft' }, 'The key stays on this device and is not in your backups.'));
 }
 
 // ---- tabs ----
 let view = 'map';
 function render() { ({ map: renderMap, today: renderToday, places: renderPlaces, progress: renderProgress })[view](); }
 function go(v) {
-  view = v;
-  for (const x of ['map', 'today', 'places', 'progress']) $('v-' + x).hidden = x !== v;
-  for (const b of $('tabs').children) b.dataset.v === v ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current');
+  view = v; document.body.dataset.view = v;
+  for (const x of ['today', 'places', 'progress']) $('v-' + x).hidden = x !== v;
+  for (const b of $('tabs').querySelectorAll('[data-v]')) b.dataset.v === v ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current');
   render();
+  const stops = v === 'today' && wide.matches && ready ? todayPlan().map(posOf).filter(Boolean) : [];
+  if (stops.length > 1) setTimeout(() => fit(stops.map(p => [p.lat, p.lng])), 250);
 }
-$('tabs').onclick = e => e.target.dataset.v && go(e.target.dataset.v);
+$('tabs').onclick = e => { const b = e.target.closest('[data-v]'); if (b) go(b.dataset.v); };
 if (history.state) history.replaceState(null, '');
 go('map');
 if (storageBad) toast('Saved data could not be read, so nothing will be overwritten. Please ask for help before using the app.');
