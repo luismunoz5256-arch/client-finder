@@ -137,6 +137,85 @@
     return db;
   }
 
-  const api = { metres, inZone, firstTiles, sweep, norm, isChain, RESULTS, latest, status, day, addDays, stats, coverage, due, order, expire, blank, merge, STREET };
+  // ---- syncing ----
+  // Same data gives the same text on every device, whatever order it was written in.
+  const canon = v => JSON.stringify(v, (k, x) => x && typeof x === 'object' && !Array.isArray(x) ? Object.fromEntries(Object.keys(x).sort().map(y => [y, x[y]])) : x);
+  const clone = v => JSON.parse(JSON.stringify(v));
+  const recBody = r => { const { pos, u, visits, gone, ...rest } = r; return canon(rest); };
+  const zoneBody = z => { const { u, ...rest } = z; return canon(rest); };
+  const visitBody = zoneBody;
+  const copyOf = db => clone({ places: db.places, zones: db.zones, plan: db.plan });
+
+  // Compare with the last saved copy and mark what changed with the time. Deletions leave a marker.
+  function stamp(db, prev, now) {
+    for (const [id, r] of Object.entries(db.places)) {
+      const old = prev.places[id], was = new Map((old ? old.visits : []).map(v => [v.id, v]));
+      const t = Math.max(now, (old && old.u || 0) + 1);
+      if (!old || recBody(old) !== recBody(r)) r.u = t;
+      for (const v of r.visits) {
+        const o = was.get(v.id); was.delete(v.id);
+        if (!o || visitBody(o) !== visitBody(v)) { v.u = Math.max(now, (o && o.u || 0) + 1, (r.gone && r.gone[v.id] || 0) + 1); if (r.gone) delete r.gone[v.id]; }
+      }
+      for (const [vid, v] of was) (r.gone = r.gone || {})[vid] = Math.max(now, (v.u || 0) + 1);
+    }
+    const zs = new Map(prev.zones.map(z => [z.id, z])); db.goneZones = db.goneZones || {};
+    for (const z of db.zones) {
+      const o = zs.get(z.id); zs.delete(z.id);
+      if (!o || zoneBody(o) !== zoneBody(z)) { z.u = Math.max(now, (o && o.u || 0) + 1, (db.goneZones[z.id] || 0) + 1); delete db.goneZones[z.id]; }
+    }
+    for (const [id, z] of zs) db.goneZones[id] = Math.max(now, (z.u || 0) + 1);
+    if (zoneBody(prev.plan) !== zoneBody(db.plan)) db.plan.u = Math.max(now, (prev.plan.u || 0) + 1);
+    return db;
+  }
+
+  // What the cloud holds: one text per place, zone and plan. Google's coordinates are left out.
+  function toItems(db) {
+    const out = new Map();
+    for (const [id, r] of Object.entries(db.places)) {
+      const { pos, ...rest } = r, gone = r.gone && Object.keys(r.gone).length ? r.gone : undefined;
+      out.set('p_' + id, canon({ ...rest, gone, visits: [...r.visits].sort((a, b) => a.id < b.id ? -1 : 1) }));
+    }
+    for (const z of db.zones) out.set('z_' + z.id, canon(z));
+    for (const [id, u] of Object.entries(db.goneZones || {})) out.set('z_' + id, canon({ id, del: true, u }));
+    if (db.plan.date) out.set('plan', canon(db.plan));
+    return out;
+  }
+  const wins = (a, b, body) => (a.u || 0) !== (b.u || 0) ? (a.u || 0) > (b.u || 0) : body(a) > body(b);
+  const become = (mine, theirs, keepKeys) => { for (const k of Object.keys(mine)) if (!keepKeys.includes(k)) delete mine[k]; for (const [k, v] of Object.entries(theirs)) if (!keepKeys.includes(k)) mine[k] = v; };
+
+  // Bring one cloud item in. Changes objects in place, because open screens hold on to them.
+  function takeItem(db, key, text) {
+    const x = JSON.parse(text);
+    if (key === 'plan') { if (wins(x, db.plan, zoneBody)) become(db.plan, x, []); return; }
+    const id = key.slice(2);
+    if (key.startsWith('z_')) {
+      const i = db.zones.findIndex(z => z.id === id), mine = db.zones[i]; db.goneZones = db.goneZones || {};
+      const goneAt = db.goneZones[id] || 0;
+      if (x.del) {
+        if (mine && (mine.u || 0) > x.u) return;
+        if (mine) db.zones.splice(i, 1);
+        db.goneZones[id] = Math.max(goneAt, x.u);
+      } else if (goneAt >= (x.u || 0) && goneAt) return;
+      else if (!mine) { db.zones.push(x); delete db.goneZones[id]; }
+      else if (wins(x, mine, zoneBody)) become(mine, x, []);
+      return;
+    }
+    if (!key.startsWith('p_')) return;
+    const mine = db.places[id];
+    if (!mine) { db.places[id] = x; return; }
+    if (wins(x, mine, recBody)) become(mine, x, ['visits', 'gone', 'pos']);
+    const gone = { ...(mine.gone || {}) };
+    for (const [v, t] of Object.entries(x.gone || {})) gone[v] = Math.max(gone[v] || 0, t);
+    const have = new Map(mine.visits.map(v => [v.id, v]));
+    for (const v of x.visits) { const m = have.get(v.id); if (!m) mine.visits.push(v); else if (wins(v, m, visitBody)) become(m, v, []); }
+    for (let i = mine.visits.length - 1; i >= 0; i--) {
+      const v = mine.visits[i];
+      if (gone[v.id] === undefined) continue;
+      if (gone[v.id] >= (v.u || 0)) mine.visits.splice(i, 1); else delete gone[v.id];
+    }
+    if (Object.keys(gone).length) mine.gone = gone; else delete mine.gone;
+  }
+
+  const api = { stamp, copyOf, toItems, takeItem, metres, inZone, firstTiles, sweep, norm, isChain, RESULTS, latest, status, day, addDays, stats, coverage, due, order, expire, blank, merge, STREET };
   if (typeof module !== 'undefined') module.exports = api; else root.Core = api;
 })(typeof window !== 'undefined' ? window : globalThis);

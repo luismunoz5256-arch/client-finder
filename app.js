@@ -25,9 +25,10 @@ let db, storageBad = false;
 try { db = Object.assign(C.blank(), JSON.parse(localStorage.getItem(STORE) || '{}')); }
 catch (e) { db = C.blank(); storageBad = true; }
 C.expire(db, Date.now());
+let lastSaved = C.copyOf(db);
 function save(changed = true) {
   if (storageBad) return false;
-  if (changed) db.dirty = (db.dirty || 0) + 1;
+  if (changed) { db.dirty = (db.dirty || 0) + 1; C.stamp(db, lastSaved, Date.now()); lastSaved = C.copyOf(db); pushSoon(); }
   try { localStorage.setItem(STORE, JSON.stringify(db)); return true; }
   catch (e) { toast('Could not save on this device. Free up storage, then try again.'); return false; }
 }
@@ -113,7 +114,7 @@ async function startMap() {
   map.addListener('click', e => drawing && addPoint([e.latLng.lat(), e.latLng.lng()]));
   map.addListener('idle', () => { const c = map.getCenter(); db.opts.view = [c.lat(), c.lng(), map.getZoom()]; save(false); });
   ready = true;
-  drawMap(); render();
+  drawMap(); render(); findPins();
 }
 const toLive = p => ({ id: p.id, name: p.displayName || 'Unnamed place', address: p.formattedAddress || '', lat: p.location.lat(), lng: p.location.lng(), closed: p.businessStatus && p.businessStatus !== 'OPERATIONAL' });
 const FIELDS = ['id', 'displayName', 'location', 'formattedAddress', 'businessStatus'];
@@ -132,6 +133,17 @@ async function textSearch(textQuery, n) {
   spend('text');
   const { places } = await Place.searchByText({ textQuery, fields: FIELDS, locationBias: { center: { lat: 31.7619, lng: -106.485 }, radius: 45000 }, maxResultCount: n });
   return (places || []).map(toLive);
+}
+// Saved places without a position (from another device, or older than 30 days) need one to show on the map.
+let finding = false;
+async function findPins() {
+  if (!ready || finding) return;
+  finding = true;
+  const ids = Object.keys(db.places).filter(id => !posOf(id) && !db.places[id].hidden && (db.places[id].visits.length || todayPlan().includes(id))).slice(0, 150);
+  let bad = 0;
+  const work = async () => { while (ids.length && bad < 3) { try { await details(ids.shift()); } catch (e) { bad++; } } };
+  await Promise.all([work(), work(), work(), work()]);
+  finding = false; drawMap(); if (view !== 'places') render();
 }
 const asking = new Map();
 function details(id) { // name and address for a saved place
@@ -277,7 +289,7 @@ function editZone(z) {
   const i = h('input', { id: 'zedit', value: z.name });
   openSheet(h('h1', {}, 'Edit zone'), h('label', { htmlFor: 'zedit' }, 'Name'), i,
     h('div', { className: 'row' }, btn('Save', () => { z.name = i.value.trim() || z.name; save(); closeSheet(); render(); }, 'main'), btn('Search again for new places', () => { closeSheet(); leftover = null; loadZone(); }),
-      btn('Delete zone', () => { const at = db.zones.indexOf(z); db.zones.splice(at, 1); zoneId = null; save(); closeSheet(); drawMap(); render(); toast('Zone deleted. Visits are kept.', 'Undo', () => { db.zones.splice(at, 0, z); save(); render(); }); })));
+      btn('Delete zone', () => { const at = db.zones.indexOf(z); if (at < 0) return closeSheet(); db.zones.splice(at, 1); zoneId = null; save(); closeSheet(); drawMap(); render(); toast('Zone deleted. Visits are kept.', 'Undo', () => { db.zones.splice(at, 0, z); save(); render(); }); })));
 }
 function typesSheet() {
   const draw = () => {
@@ -332,7 +344,7 @@ function openPlace(id, edit) {
     h('div', { className: 'row' }, btn(edit ? 'Save changes' : 'Save visit', () => saveVisit(id, d, edit), 'main grow')),
     r.visits.length ? h('h2', {}, 'Past visits') : null,
     [...r.visits].sort((a, b) => a.at < b.at ? 1 : -1).map(v => h('div', { className: 'visit' }, h('b', {}, `${niceDay(v.at)}: ${C.RESULTS[v.result]}`), v.price ? ' (price list left)' : '', v.notes ? h('div', { style: 'white-space:pre-line' }, v.notes) : null,
-      h('div', {}, btn('Edit', () => openPlace(id, v), 'plain'), ' ', btn('Delete', () => { const i = r.visits.indexOf(v); r.visits.splice(i, 1); save(); refresh(); openPlace(id); toast('Visit deleted.', 'Undo', () => { r.visits.splice(i, 0, v); save(); refresh(); if (current === id) openPlace(id); }); }, 'plain')))),
+      h('div', {}, btn('Edit', () => openPlace(id, v), 'plain'), ' ', btn('Delete', () => { const i = r.visits.indexOf(v); if (i < 0) return openPlace(id); r.visits.splice(i, 1); save(); refresh(); openPlace(id); toast('Visit deleted.', 'Undo', () => { r.visits.splice(i, 0, v); save(); refresh(); if (current === id) openPlace(id); }); }, 'plain')))),
     h('h2', {}, 'This place'), h('label', { htmlFor: 'f-label' }, 'Your own name for it (optional)'),
     h('input', { id: 'f-label', value: r.label || '', onchange: e => { const x = own(id); x.label = e.target.value.trim(); save(); title.textContent = nameOf(id); refresh(); } }),
     h('div', { className: 'row' }, btn(r.hidden ? 'Show this place again' : 'Hide: not a fit', () => { const x = own(id), was = x.hidden; x.hidden = !was; save(); closeSheet(); refresh(); toast(was ? 'Showing again.' : 'Hidden.', 'Undo', () => { x.hidden = was; save(); refresh(); }); })),
@@ -343,7 +355,7 @@ function saveVisit(id, d, edit) {
   if (!d.result) { toast('Choose if they are interested first.'); $('l-res').scrollIntoView({ block: 'center' }); return; }
   const r = own(id), v = edit || { id: Date.now() + '-' + Math.random().toString(36).slice(2, 7) };
   Object.assign(v, { at: d.at || C.day(), result: d.result, price: !!d.price, notes: (d.notes || '').trim() });
-  if (!edit) r.visits.push(v);
+  if (!r.visits.includes(v)) r.visits.push(v);
   Object.assign(r, { contact: (d.contact || '').trim(), phone: (d.phone || '').trim(), wants: d.wants, follow: d.follow || '' });
   if (!save()) return;
   drafts.set(id, null); closeSheet(); refresh(); toast('Visit saved.');
@@ -434,11 +446,12 @@ function reviewList(out, rest) {
 // ---- progress, backup, setup ----
 function renderProgress() {
   const s = C.stats(db, C.day()), u = db.usage.month === C.day().slice(0, 7) ? db.usage : {};
-  const old = db.dirty > 0 && Date.now() - (db.lastBackup || 0) > 7 * 864e5 && s.visited > 0;
+  const old = sync.state !== 'on' && db.dirty > 0 && Date.now() - (db.lastBackup || 0) > 7 * 864e5 && s.visited > 0;
   $('v-progress').replaceChildren(h('h1', {}, `${s.visited} place${s.visited === 1 ? '' : 's'} visited`),
     old ? h('div', { className: 'warn' }, 'Your visits are saved only in this browser on this device. Save a backup to keep them safe.') : '',
     h('div', { className: 'figs' }, [[s.by.client || 0, 'clients'], [s.by.yes || 0, 'interested'], [s.monthVisits, 'visits this month'], [s.priceLists, 'have your price list']].map(([n, t]) => h('div', {}, h('b', {}, String(n)), t))),
     h('h2', {}, 'Zones'), h('div', {}, db.zones.length ? db.zones.map(z => { const c = C.coverage({ ids: visibleIds(z) }, db); return h('div', { className: 'zone' }, h('b', {}, z.name), h('div', { className: 'bar' }, h('i', { style: `width:${c.total ? 100 * c.done / c.total : 0}%` })), h('span', { className: 'soft' }, `${c.done} of ${c.total} visited `), btn('Open', () => { go('map'); if (z.id !== zoneId) pickZone(z.id); }, 'plain')); }) : h('p', {}, 'No zones yet. Draw one on the map.')),
+    h('h2', {}, 'Phone and computer'), syncBox(),
     h('h2', {}, 'Backup'), h('p', {}, db.lastBackup ? `Last backup: ${new Date(db.lastBackup).toLocaleDateString('en-US')}` : 'No backup yet.'),
     h('div', { className: 'row' }, btn('Save a backup', backup, 'main'), h('label', { className: 'btn', style: 'margin:0', htmlFor: 'restore' }, 'Bring back a backup'), h('input', { type: 'file', id: 'restore', accept: '.json,application/json', style: 'position:absolute;opacity:0;width:1px;height:1px;min-height:0;padding:0', onchange: restore }), btn('Export for Excel', exportCsv)),
     h('h2', {}, 'Google use this month'), h('p', { className: 'soft' }, `Zone searches ${u.nearby || 0} of ${LIMITS.nearby}. List searches ${u.text || 0} of ${LIMITS.text}. Place names ${u.details || 0} of ${LIMITS.details}. Phone and hours ${u.contact || 0} of ${LIMITS.contact}. The app stops at these numbers to stay inside Google's free monthly amounts.`),
@@ -473,6 +486,77 @@ function setup(problem) {
     h('p', { className: 'soft' }, 'The key stays on this device and is not in your backups.'));
 }
 
+// ---- syncing between devices (Firebase) ----
+const FB = 'https://www.gstatic.com/firebasejs/13.5.1/firebase-';
+const sync = { state: 'off', user: null, cloud: new Map(), seen: false, stop: null, error: '' };
+const sending = new Map();
+let fb, pushT;
+async function firebase() {
+  if (fb) return fb;
+  const [a, b, c] = await Promise.all(['app', 'auth', 'firestore'].map(x => import(`${FB}${x}.js`)));
+  const app = a.initializeApp(window.FIREBASE_CONFIG), auth = b.getAuth(app), store = c.getFirestore(app);
+  const emu = window.FIREBASE_CONFIG.emulator; // tests only
+  if (emu) { b.connectAuthEmulator(auth, `http://127.0.0.1:${emu.auth}`, { disableWarnings: true }); c.connectFirestoreEmulator(store, '127.0.0.1', emu.store); }
+  fb = { ...b, ...c, auth, store };
+  b.onAuthStateChanged(auth, onUser);
+  return fb;
+}
+function syncState(state, error = '') { sync.state = state; sync.error = error; if (view === 'progress') renderProgress(); }
+async function startSync(ask) {
+  if (!window.FIREBASE_CONFIG || storageBad) return;
+  syncState('starting');
+  try { await firebase(); } catch (e) { return syncState('error', 'Could not reach the sync service. Check your internet, then try again.'); }
+  if (ask && !fb.auth.currentUser) syncState('off'); // a second tap opens the sign-in window at once
+}
+async function signIn() {
+  try { const p = new fb.GoogleAuthProvider(); p.setCustomParameters({ prompt: 'select_account' }); await fb.signInWithPopup(fb.auth, p); }
+  catch (e) {
+    const why = { 'auth/popup-closed-by-user': '', 'auth/cancelled-popup-request': '', 'auth/popup-blocked': 'Your browser blocked the sign-in window. Allow pop-ups for this site, then try again.', 'auth/unauthorized-domain': `Firebase does not allow this website yet. Add ${location.hostname} under Authentication, Settings, Authorized domains.`, 'auth/operation-not-allowed': 'Google sign-in is not turned on in Firebase Authentication.' }[e.code];
+    syncState(why === '' ? 'off' : 'error', why === undefined ? `Sign-in did not work (${e.code || e.message}).` : why);
+  }
+}
+function onUser(user) {
+  if (sync.stop) sync.stop();
+  Object.assign(sync, { user, cloud: new Map(), seen: false, stop: null }); sending.clear();
+  if (!user) return syncState('off');
+  if (db.syncUid && db.syncUid !== user.uid) { fb.signOut(fb.auth).then(() => syncState('error', 'This device already syncs with a different Google account. Sign in with that one.')); return; }
+  db.syncUid = user.uid; save(false); syncState('starting');
+  sync.stop = fb.onSnapshot(fb.collection(fb.store, 'users', user.uid, 'items'), { includeMetadataChanges: true }, snap => {
+    let took = false;
+    for (const ch of snap.docChanges()) {
+      const text = ch.doc.data().j;
+      if (ch.type === 'removed' || typeof text !== 'string') { sync.cloud.delete(ch.doc.id); continue; }
+      sync.cloud.set(ch.doc.id, text);
+      if (ch.doc.metadata.hasPendingWrites) continue;
+      try { C.takeItem(db, ch.doc.id, text); took = true; } catch (e) { console.warn('Skipped a damaged sync item', ch.doc.id); }
+    }
+    if (took) { lastSaved = C.copyOf(db); save(false); refresh(); findPins(); }
+    if (!snap.metadata.fromCache) { sync.seen = true; push(); }
+  }, e => syncState('error', e.code === 'permission-denied' ? 'Firebase refused access. Check that the Firestore rules are published.' : `Syncing stopped (${e.code}).`));
+}
+const pushSoon = () => { clearTimeout(pushT); pushT = setTimeout(push, 400); };
+function push() { // send only what the cloud does not have; never before its data has arrived
+  if (!sync.user || !sync.seen) return;
+  for (const [id, text] of C.toItems(db)) {
+    if (sync.cloud.get(id) === text || sending.get(id) === text) continue;
+    sending.set(id, text);
+    fb.setDoc(fb.doc(fb.store, 'users', sync.user.uid, 'items', id), { j: text })
+      .then(() => { if (sending.get(id) === text) sending.delete(id); if (!sending.size && sync.state === 'saving') syncState('on'); })
+      .catch(e => { if (sending.get(id) === text) sending.delete(id); syncState('error', e.code === 'resource-exhausted' ? 'The free daily sync limit was reached. It continues tomorrow. Your visits are safe on this device.' : `A change was not synced (${e.code}). It is safe on this device.`); });
+  }
+  if (sync.state !== 'error' || !sending.size) { const s = sending.size ? 'saving' : 'on'; if (sync.state !== s) syncState(s); }
+}
+function syncBox() {
+  if (!window.FIREBASE_CONFIG) return h('p', { className: 'soft' }, 'Syncing is not set up yet. Visits stay on this device.');
+  const stop = () => btn('Stop syncing here', async () => { await fb.signOut(fb.auth); delete db.syncUid; save(false); syncState('off'); toast('Stopped. Your visits stay on this device.'); });
+  const who = sync.user && sync.user.email;
+  if (sync.state === 'on') return h('div', {}, h('p', {}, `Synced with ${who || 'your account'}.`), h('div', { className: 'row' }, stop()));
+  if (sync.state === 'saving') return h('p', {}, navigator.onLine === false ? 'Offline. Changes will sync when you are back online.' : 'Syncing…');
+  if (sync.state === 'starting') return h('p', {}, 'Connecting…');
+  return h('div', {}, sync.error ? h('p', { className: 'warn' }, sync.error) : h('p', {}, 'Sign in with the same Google account on each device to see the same visits, zones and plan.'),
+    h('div', { className: 'row' }, sync.user ? btn('Try again', () => onUser(sync.user), 'main') : fb ? btn('Sign in with Google', signIn, 'main') : btn('Try again', () => startSync(true), 'main'), sync.user ? stop() : ''));
+}
+
 // ---- tabs ----
 let view = 'map';
 function render() { ({ map: renderMap, today: renderToday, places: renderPlaces, progress: renderProgress })[view](); }
@@ -490,4 +574,5 @@ go('map');
 if (storageBad) toast('Saved data could not be read, so nothing will be overwritten. Please ask for help before using the app.');
 if (navigator.storage && navigator.storage.persist) navigator.storage.persist();
 loadGoogle();
+startSync(true);
 }

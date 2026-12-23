@@ -13,7 +13,15 @@ A phone web app for finding restaurants, bars and other food businesses by zone 
 4. Under Quotas, set a daily limit on Places requests, and add a budget alert. The limits inside the app count only that phone; the quota is the real stop.
 5. Open the app, paste the key, then use Chrome's menu, **Add to Home screen**.
 
-## Where the data is
-Visits, contacts, notes and zones are saved in the browser on the phone. Clearing Chrome's site data deletes them, so save a backup regularly from Progress. The key is never in the code or in a backup.
+## Syncing (optional)
+1. Create a Firebase project on the free Spark plan, separate from the Google Maps project.
+2. Turn on Google sign-in under Authentication, and add the site's address under Authorized domains.
+3. Create a Firestore database and publish `firestore.rules`.
+4. Register a web app and put its settings in `firebase-config.js`. They are public by design; the rules protect the data.
 
-Google place IDs are kept; coordinates are dropped after 30 days; names and addresses are fetched again each time.
+Each place, zone and plan is one document under `users/{uid}/items`. Devices merge visit by visit; for the same visit or contact the latest edit wins.
+
+## Where the data is
+Visits, contacts, notes and zones are saved in the browser, and in Firestore when signed in. Without syncing, clearing the site data deletes them, so save a backup from Progress. The Google Maps key is never in the code, a backup or the sync.
+
+Google place IDs are kept; coordinates are dropped after 30 days and never synced; names and addresses are fetched again each time.

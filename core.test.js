@@ -54,3 +54,40 @@ test('backup merges without loss or duplicates', () => {
   a.equal(db.places.a.visits.length, 2); a.equal(db.places.a.contact, 'Ana'); a.equal(db.places.a.phone, '9'); a.equal(db.zones.length, 1); a.ok(db.places.b);
   a.throws(() => C.merge(db, { hi: 1 }));
 });
+test('devices that change different things, in any order, end up identical', () => {
+  let seed = 11; const rnd = n => (seed = seed * 16807 % 2147483647) % n;
+  for (let run = 0; run < 300; run++) {
+    const cloud = new Map(), devs = [0, 1, 2].map(() => { const db = C.blank(); return { db, last: C.copyOf(db) }; });
+    let now = 1000;
+    const commit = d => { C.stamp(d.db, d.last, now); d.last = C.copyOf(d.db); };
+    const meet = d => { for (const [k, t] of cloud) C.takeItem(d.db, k, t); d.last = C.copyOf(d.db); for (const [k, t] of C.toItems(d.db)) cloud.set(k, t); };
+    for (let i = 0; i < 25; i++) {
+      const d = devs[rnd(3)], db = d.db, id = 'g' + rnd(3); now += rnd(3);
+      const r = db.places[id] = db.places[id] || { visits: [] };
+      switch (rnd(8)) {
+        case 0: case 1: r.visits.push({ id: 'v' + run + '-' + i, at: '2026-12-0' + (1 + rnd(9)), result: 'yes' }); break;
+        case 2: if (r.visits.length) r.visits.splice(rnd(r.visits.length), 1); break;
+        case 3: if (r.visits.length) r.visits[0].result = ['no', 'client'][rnd(2)]; break;
+        case 4: r.contact = 'c' + rnd(9); break;
+        case 5: db.zones.push({ id: 'z' + i, name: 'n', pts: [[1, 2]] }); break;
+        case 6: if (db.zones.length) db.zones.splice(0, 1); break;
+        case 7: db.plan = { date: '2026-12-01', ids: ['g' + rnd(3)] };
+      }
+      commit(d); if (rnd(2)) meet(d);
+    }
+    for (let k = 0; k < 3; k++) devs.forEach(meet);
+    const [x, y, z] = devs.map(d => JSON.stringify([...C.toItems(d.db)].sort()));
+    a.equal(x, y); a.equal(y, z);
+  }
+});
+test('sync keeps both visits, honours deletes and undo, and never uploads coordinates', () => {
+  const mk = () => { const db = C.blank(); return { db, last: C.copyOf(db) }; }, A = mk(), B = mk();
+  const commit = (d, t) => { C.stamp(d.db, d.last, t); d.last = C.copyOf(d.db); }, send = (f, t) => { for (const [k, v] of C.toItems(f.db)) C.takeItem(t.db, k, v); t.last = C.copyOf(t.db); };
+  A.db.places.p = { visits: [{ id: 'a', result: 'yes' }], pos: { lat: 1, lng: 2, t: 3 } }; commit(A, 10);
+  B.db.places.p = { visits: [{ id: 'b', result: 'no' }] }; commit(B, 20);
+  a.ok(!/"pos"/.test([...C.toItems(A.db).values()].join()));
+  send(A, B); send(B, A); a.equal(A.db.places.p.visits.length, 2); a.equal(B.db.places.p.visits.length, 2); a.ok(A.db.places.p.pos);
+  const v = A.db.places.p.visits.shift(); commit(A, 30); send(A, B); a.deepEqual(B.db.places.p.visits.map(x => x.id), ['b']);
+  send(B, A); a.equal(A.db.places.p.visits.length, 1);
+  A.db.places.p.visits.unshift(v); commit(A, 31); send(A, B); a.equal(B.db.places.p.visits.length, 2);
+});
