@@ -71,6 +71,7 @@ addEventListener('popstate', () => { if (selfBack) { selfBack = false; if (!$('s
 addEventListener('keydown', e => e.key === 'Escape' && closeSheet());
 
 // ---- Google ----
+let view = 'map';
 let map, Place, ready = false, me = null, meDot;
 const markers = new Map();
 function spend(kind) {
@@ -109,7 +110,7 @@ async function startMap() {
   const last = db.opts.view || [31.7619, -106.485, 13];
   map = new GMap($('map'), {
     center: { lat: last[0], lng: last[1] }, zoom: last[2], disableDefaultUI: true, zoomControl: true, gestureHandling: 'greedy', clickableIcons: false,
-    styles: [{ featureType: 'poi.business', stylers: [{ visibility: 'off' }] }, { featureType: 'transit', stylers: [{ visibility: 'off' }] }]
+    styles: [{ featureType: 'poi', elementType: 'labels', stylers: [{ visibility: 'off' }] }, { featureType: 'poi.business', stylers: [{ visibility: 'off' }] }, { featureType: 'transit', stylers: [{ visibility: 'off' }] }]
   });
   map.addListener('click', e => drawing && addPoint([e.latLng.lat(), e.latLng.lng()]));
   map.addListener('idle', () => { const c = map.getCenter(); db.opts.view = [c.lat(), c.lng(), map.getZoom()]; save(false); });
@@ -172,16 +173,22 @@ function locate(quiet) {
 // ---- map ----
 let zoneId = null, busy = null, drawing = null, leftover = null, shape, lines = [];
 const zone = () => db.zones.find(z => z.id === zoneId);
-let show = 'all';
-const wanted = id => {
-  const r = db.places[id], s = C.status(r);
-  if (r && r.hidden) return false;
-  if (!db.opts.chains && s === 'new' && C.isChain(nameOf(id))) return false;
-  return show === 'all' || (show === 'new' ? s === 'new' : show === 'visited' ? s !== 'new' : show === 'good' ? ['yes', 'maybe', 'back', 'client'].includes(s) : true);
-};
+let show = 'all', listIds = [];
+const usable = id => { const r = db.places[id]; return !(r && r.hidden) && (db.opts.chains || C.status(r) !== 'new' || todayPlan().includes(id) || !C.isChain(nameOf(id))); };
+// The open zone's places, or with no zone open only places you visited or planned.
+function inScope() {
+  const z = zone(), saved = Object.keys(db.places).filter(id => db.places[id].visits.length || todayPlan().includes(id));
+  if (!z) return saved.filter(usable);
+  return [...new Set([...z.ids || [], ...saved.filter(id => { const p = posOf(id); return p && C.inZone([p.lat, p.lng], z); })])].filter(usable);
+}
+function onMap() {
+  if (wide.matches && view === 'today') return todayPlan();
+  if (wide.matches && view === 'places') return listIds;
+  return inScope().filter(id => C.matches(show, id, db, C.day()));
+}
 function drawMap() {
   if (!map) return;
-  const ids = new Set([...live.keys(), ...Object.keys(db.places)].filter(id => posOf(id) && wanted(id)));
+  const ids = new Set(onMap().filter(posOf));
   for (const [id, m] of markers) if (!ids.has(id)) { m.setMap(null); markers.delete(id); }
   const plan = new Map(todayPlan().map((id, i) => [id, i + 1]));
   for (const id of ids) {
@@ -201,7 +208,7 @@ function drawMap() {
     }
   }
   if (shape) { shape.setMap(null); shape = null; }
-  const z = zone();
+  const z = !wide.matches || view === 'map' ? zone() : null;
   if (z) shape = outline(z.pts, z.kind);
 }
 function outline(pts, kind) {
@@ -211,13 +218,19 @@ function outline(pts, kind) {
 }
 function fit(pts) { const b = new google.maps.LatLngBounds(); pts.forEach(p => b.extend({ lat: p[0], lng: p[1] })); map.fitBounds(b, 50); }
 
+function fitPlaces(at) { if (at.length === 1) { map.setCenter({ lat: at[0].lat, lng: at[0].lng }); map.setZoom(15); } else fit(at.map(p => [p.lat, p.lng])); }
+
 function renderMap() {
   const town = h('select', { id: 'town', 'aria-label': 'Go to a town', style: 'width:auto;border-radius:22px', onchange: e => { const t = TOWNS[e.target.value]; e.target.value = ''; if (t && map) { map.setCenter({ lat: t[1], lng: t[2] }); map.setZoom(14); } } },
     h('option', { value: '' }, 'Go to town'), TOWNS.map((t, i) => h('option', { value: i }, t[0])));
   $('zonechips').replaceChildren(btn('+ Zone', () => ready ? chooseDraw() : loadGoogle(), 'chip main'), btn('Near me', async () => { const p = await locate(); if (p && map) { map.setCenter({ lat: p[0], lng: p[1] }); map.setZoom(16); } }, 'chip'), town,
     ...db.zones.map(z => pressed(z.name, z.id === zoneId, () => pickZone(z.id === zoneId ? null : z.id))));
-  const f = [['all', 'All'], ['new', 'Not visited'], ['visited', 'Visited'], ['good', 'Good leads']];
-  $('filters').replaceChildren(...f.map(([k, t]) => pressed(t, show === k, () => { show = k; drawMap(); renderMap(); })), btn('Business types', typesSheet, 'chip'));
+  const scope = inScope(), always = ['all', 'new', 'plan', 'visited', 'client'];
+  const count = Object.fromEntries(Object.keys(C.FILTERS).map(k => [k, scope.filter(id => C.matches(k, id, db, C.day())).length]));
+  $('filters').replaceChildren(...Object.keys(C.FILTERS).filter(k => count[k] || show === k || always.includes(k)).map(k => pressed(`${C.FILTERS[k]} ${count[k]}`, show === k, () => {
+    show = k; drawMap(); renderMap();
+    const at = onMap().map(posOf).filter(Boolean); if (ready && !zone() && at.length) fitPlaces(at);
+  })), btn('Business types', typesSheet, 'chip'));
   renderFoot();
 }
 function renderFoot() {
@@ -227,7 +240,11 @@ function renderFoot() {
     h('div', { className: 'soft' }, drawing.kind === 'street' ? 'Start at one end. Add a point at each bend.' : 'Three or more corners. You can move the map between taps.'),
     h('div', { className: 'row' }, btn('Save', nameZone, 'main', { disabled: drawing.pts.length < (drawing.kind === 'street' ? 2 : 3) }), btn('Undo', () => { drawing.pts.pop(); paintDraw(); }, '', { disabled: !drawing.pts.length }), btn('Cancel', () => { drawing = null; paintDraw(); }))));
   if (busy) return f.replaceChildren(h('div', {}, h('b', {}, `Finding places: ${busy.found}`), h('div', { className: 'soft' }, `${busy.calls} searches done`)));
-  if (!z) return f.replaceChildren(db.zones.length ? '' : h('div', {}, h('b', {}, 'Start with one zone'), h('div', { className: 'soft' }, 'Tap + Zone, then draw a street or an area to see every place in it.')));
+  if (!z) {
+    const n = onMap().length;
+    if (n) return f.replaceChildren();
+    return f.replaceChildren(h('div', {}, h('b', {}, !db.zones.length ? 'Start with one zone' : show === 'new' ? 'Choose a zone' : 'Nothing to show'), h('div', { className: 'soft' }, !db.zones.length ? 'Tap + Zone, then draw a street or an area to see every place in it.' : show === 'new' ? 'Places you have not visited show when a zone is open.' : show === 'all' ? 'Open a zone above to see its places.' : 'No places match this filter yet.')));
+  }
   const c = C.coverage({ ids: visibleIds(z) }, db);
   f.replaceChildren(h('div', {}, h('b', {}, `${c.done} of ${c.total} visited`), h('div', { className: 'soft' }, z.name + (leftover ? '. Not finished: this zone has more places.' : '')),
     h('div', { className: 'row' }, leftover ? btn('Keep searching', () => loadZone(true), 'main') : !c.total ? btn('Find places', () => loadZone(), 'main') : btn(`Pick ${STOPS} stops`, () => pickStops(z), 'main'), btn('Edit zone', () => editZone(z)))));
@@ -289,7 +306,16 @@ function editZone(z) {
   const i = h('input', { id: 'zedit', value: z.name });
   openSheet(h('h1', {}, 'Edit zone'), h('label', { htmlFor: 'zedit' }, 'Name'), i,
     h('div', { className: 'row' }, btn('Save', () => { z.name = i.value.trim() || z.name; save(); closeSheet(); render(); }, 'main'), btn('Search again for new places', () => { closeSheet(); leftover = null; loadZone(); }),
-      btn('Delete zone', () => { const at = db.zones.indexOf(z); if (at < 0) return closeSheet(); db.zones.splice(at, 1); zoneId = null; save(); closeSheet(); drawMap(); render(); toast('Zone deleted. Visits are kept.', 'Undo', () => { db.zones.splice(at, 0, z); save(); render(); }); })));
+      btn('Delete zone', () => {
+        const at = db.zones.indexOf(z); if (at < 0) return closeSheet();
+        const before = todayPlan(); db.zones.splice(at, 1);
+        // Unvisited stops that came only from this zone leave the plan with it.
+        const drop = before.filter(id => (z.ids || []).includes(id) && C.status(db.places[id]) === 'new' && !db.zones.some(o => (o.ids || []).includes(id)));
+        zoneId = null; leftover = null;
+        if (drop.length) db.plan = { ...db.plan, date: C.day(), ids: before.filter(id => !drop.includes(id)) };
+        save(); closeSheet(); refresh();
+        toast(drop.length ? `Zone deleted, with ${drop.length} planned stop${drop.length > 1 ? 's' : ''}. Visits are kept.` : 'Zone deleted. Visits are kept.', 'Undo', () => { db.zones.splice(at, 0, z); if (drop.length) db.plan = { ...db.plan, ids: before }; save(); refresh(); });
+      })));
 }
 function typesSheet() {
   const draw = () => {
@@ -363,7 +389,7 @@ function saveVisit(id, d, edit) {
 function refresh() { drawMap(); render(); }
 
 // ---- today ----
-function todayPlan() { return db.plan.date === C.day() ? db.plan.ids : []; }
+function todayPlan() { return C.planIds(db, C.day()); }
 function setPlan(ids) { db.plan = { date: C.day(), ids: [...new Set(ids)] }; save(); refresh(); }
 function togglePlan(id) { const p = todayPlan(); if (!p.includes(id)) own(id); setPlan(p.includes(id) ? p.filter(x => x !== id) : [...p, id]); }
 async function pickStops(z) {
@@ -389,6 +415,7 @@ function renderToday() {
       : h('div', { className: 'empty' }, h('b', {}, 'No stops planned yet'), h('p', {}, `Open a zone on the map and tap Pick ${STOPS} stops, or add places one at a time.`), btn(wide.matches ? 'Choose a zone' : 'Go to the map', () => go('map'), 'main')),
     h('div', { className: 'row' }, route ? h('a', { className: 'btn main', href: route, target: '_blank', rel: 'noopener' }, 'Drive the whole route') : '',
       left.length > 2 ? btn('Shortest order', async () => { const pos = await locate(true), st = left.filter(posOf).map(id => ({ id, lat: posOf(id).lat, lng: posOf(id).lng })); setPlan([...plan.filter(id => !left.includes(id)), ...C.order(st, pos).map(s => s.id), ...left.filter(id => !posOf(id))]); }) : ''),
+    left.length ? h('p', { className: 'soft' }, 'Good hours to drop in: 9 to 11 am and 2 to 5 pm, away from meal rushes.') : '',
     h('h2', {}, 'Follow-ups'),
     due.length ? h('div', { className: 'card' }, due.map(id => h('div', { className: 'stop' }, item(id, 'Due ' + niceDay(db.places[id].follow)), btn('Add', () => togglePlan(id))))) : h('p', { className: 'soft' }, 'Nothing due. Follow-up dates you set on a visit show here.'));
 }
@@ -398,13 +425,14 @@ let lf = 'visited', shown = 40;
 function renderPlaces() {
   const f = [['visited', 'All visited'], ['client', 'Clients'], ['yes', 'Interested'], ['maybe', 'Maybe'], ['back', 'Come back'], ['no', 'Not interested'], ['new', 'Not visited'], ['hidden', 'Hidden']];
   $('listfilters').replaceChildren(...f.map(([k, t]) => pressed(t, lf === k, () => { lf = k; shown = 40; renderPlaces(); })));
-  const q = C.norm($('q').value), ids = [...new Set([...Object.keys(db.places), ...(lf === 'new' ? live.keys() : [])])].filter(id => {
+  const q = C.norm($('q').value), ids = [...new Set([...Object.keys(db.places), ...(lf === 'new' ? db.zones.flatMap(z => z.ids || []).filter(id => live.has(id)) : [])])].filter(id => {
     const r = db.places[id] || { visits: [] }, s = C.status(r), l = live.get(id) || {};
     if (!!r.hidden !== (lf === 'hidden')) return false;
     if (lf === 'visited' ? s === 'new' : lf !== 'hidden' && s !== lf) return false;
     if (lf === 'new' && !db.opts.chains && C.isChain(nameOf(id))) return false;
     return !q || C.norm([nameOf(id), l.address, r.contact, r.phone, ...r.visits.map(v => v.notes)].join(' ')).includes(q);
   }).sort((a, b) => { const x = C.latest(db.places[a]), y = C.latest(db.places[b]); return (y ? y.at : '').localeCompare(x ? x.at : '') || nameOf(a).localeCompare(nameOf(b)); });
+  listIds = ids; if (wide.matches && view === 'places') drawMap();
   $('list').replaceChildren(...(ids.length ? ids.slice(0, shown).map(id => { const v = C.latest(db.places[id]); return item(id, v ? niceDay(v.at) : ''); }) : [h('p', { className: 'empty' }, q ? 'Nothing matches that search.' : lf === 'new' ? 'Open a zone on the map to load places.' : 'Nothing here yet.')]),
     ids.length > shown ? btn('Show more', () => { shown += 40; renderPlaces(); }) : '', h('div', { className: 'row' }, btn('Add my old list', importList)), h('p', { className: 'soft' }, 'Business details from Google Maps'));
 }
@@ -558,15 +586,14 @@ function syncBox() {
 }
 
 // ---- tabs ----
-let view = 'map';
 function render() { ({ map: renderMap, today: renderToday, places: renderPlaces, progress: renderProgress })[view](); }
 function go(v) {
   view = v; document.body.dataset.view = v;
   for (const x of ['today', 'places', 'progress']) $('v-' + x).hidden = x !== v;
   for (const b of $('tabs').querySelectorAll('[data-v]')) b.dataset.v === v ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current');
-  render();
+  drawMap(); render();
   const stops = v === 'today' && wide.matches && ready ? todayPlan().map(posOf).filter(Boolean) : [];
-  if (stops.length > 1) setTimeout(() => fit(stops.map(p => [p.lat, p.lng])), 250);
+  if (stops.length) setTimeout(() => fitPlaces(stops), 250);
 }
 $('tabs').onclick = e => { const b = e.target.closest('[data-v]'); if (b) go(b.dataset.v); };
 if (history.state) history.replaceState(null, '');

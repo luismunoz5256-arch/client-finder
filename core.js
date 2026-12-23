@@ -101,6 +101,21 @@
   const due = (db, today) => Object.entries(db.places).filter(([, r]) => r.follow && r.follow <= today && !r.hidden)
     .sort((a, b) => a[1].follow < b[1].follow ? -1 : 1).map(([id]) => id);
 
+  // Planned stops stay planned until visited; ones done on an earlier day drop off.
+  const planIds = (db, today) => (db.plan.ids || []).filter(id => db.plan.date === today || !((db.places[id] || {}).visits || []).some(v => v.at >= db.plan.date && v.at < today));
+
+  // Which saved or found places match a map filter.
+  const FILTERS = { all: 'All', new: 'Not visited', plan: 'Planned', visited: 'Visited', client: 'Clients', yes: 'Interested', maybe: 'Maybe', back: 'Come back', due: 'Follow-up due', price: 'Has price list', no: 'Not interested' };
+  function matches(filter, id, db, today) {
+    const r = db.places[id], s = status(r);
+    if (filter === 'all') return true;
+    if (filter === 'plan') return planIds(db, today).includes(id);
+    if (filter === 'visited') return s !== 'new';
+    if (filter === 'due') return !!(r && r.follow && r.follow <= today);
+    if (filter === 'price') return !!(r && r.visits.some(v => v.price));
+    return s === filter;
+  }
+
   // Short driving order: always the closest next stop.
   function order(stops, from) {
     const rest = [...stops], out = [];
@@ -216,6 +231,6 @@
     if (Object.keys(gone).length) mine.gone = gone; else delete mine.gone;
   }
 
-  const api = { stamp, copyOf, toItems, takeItem, metres, inZone, firstTiles, sweep, norm, isChain, RESULTS, latest, status, day, addDays, stats, coverage, due, order, expire, blank, merge, STREET };
+  const api = { planIds, FILTERS, matches, stamp, copyOf, toItems, takeItem, metres, inZone, firstTiles, sweep, norm, isChain, RESULTS, latest, status, day, addDays, stats, coverage, due, order, expire, blank, merge, STREET };
   if (typeof module !== 'undefined') module.exports = api; else root.Core = api;
 })(typeof window !== 'undefined' ? window : globalThis);

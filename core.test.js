@@ -91,3 +91,14 @@ test('sync keeps both visits, honours deletes and undo, and never uploads coordi
   send(B, A); a.equal(A.db.places.p.visits.length, 1);
   A.db.places.p.visits.unshift(v); commit(A, 31); send(A, B); a.equal(B.db.places.p.visits.length, 2);
 });
+test('planned stops carry over until visited', () => {
+  const db = C.blank(); db.plan = { date: '2026-12-22', ids: ['a', 'b', 'c'] };
+  db.places.a = { visits: [{ id: 1, at: '2026-12-22', result: 'yes' }] }; db.places.b = { visits: [{ id: 2, at: '2026-12-23', result: 'no' }] }; db.places.c = { visits: [] };
+  a.deepEqual(C.planIds(db, '2026-12-22'), ['a', 'b', 'c']); a.deepEqual(C.planIds(db, '2026-12-23'), ['b', 'c']); a.deepEqual(C.planIds(db, '2026-12-24'), ['c']);
+});
+test('map filters', () => {
+  const db = C.blank(), t = '2026-12-23', on = f => ['a', 'b', 'x'].filter(id => C.matches(f, id, db, t)).join('');
+  db.plan = { date: t, ids: ['x'] };
+  db.places.a = { visits: [{ id: 1, at: t, result: 'client', price: true }], follow: '2026-12-30' }; db.places.b = { visits: [{ id: 2, at: t, result: 'yes' }], follow: t };
+  a.deepEqual(['all', 'new', 'plan', 'visited', 'client', 'yes', 'due', 'price', 'no'].map(on), ['abx', 'x', 'x', 'ab', 'a', 'b', 'b', 'a', '']);
+});
