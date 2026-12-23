@@ -7,6 +7,8 @@ const STORE = 'clientfinder.v1', KEY = 'clientfinder.key';
 const PRODUCTS = ['Produce', 'Prepped produce', 'Juices', 'Spices', 'Dried chile', 'Cooked dishes'];
 const STOPS = 6; // visits on a selling day
 const TOWNS = [['El Paso', 31.7619, -106.485], ['Socorro', 31.6546, -106.3033], ['Horizon City', 31.6926, -106.2075], ['San Elizario', 31.5851, -106.2728], ['Fabens', 31.5023, -106.1586], ['Canutillo', 31.9115, -106.6003], ['Anthony', 32.004, -106.6055], ['Sunland Park', 31.7965, -106.58], ['Santa Teresa', 31.8559, -106.639], ['Las Cruces', 32.3199, -106.7637]];
+// Busy food streets and districts for "somewhere new". The point is only roughly the middle: Google does the search.
+const AREAS = [['Alameda Ave', 31.755, -106.40], ['Montana Ave', 31.785, -106.40], ['Dyer St', 31.85, -106.435], ['N Mesa St', 31.80, -106.51], ['Downtown El Paso', 31.758, -106.488], ['Five Points', 31.779, -106.468], ['Lee Trevino Dr', 31.755, -106.325], ['Yarbrough Dr', 31.75, -106.345], ['N Zaragoza Rd', 31.77, -106.27], ['George Dieter Dr', 31.765, -106.30], ['McRae Blvd', 31.765, -106.355], ['Viscount Blvd', 31.775, -106.365], ['Airway Blvd', 31.785, -106.39], ['North Loop Dr', 31.735, -106.35], ['Doniphan Dr', 31.86, -106.575], ['Socorro Rd', 31.69, -106.30], ['Horizon City', 31.6926, -106.2075], ['Canutillo', 31.9115, -106.6003], ['Sunland Park', 31.7965, -106.58], ['San Elizario', 31.5851, -106.2728], ['Anthony', 32.004, -106.6055], ['Fabens', 31.5023, -106.1586]].map(([name, a, b]) => ({ name, at: [a, b] }));
 const GROUPS = {
   food: ['Restaurants', ['restaurant', 'meal_takeaway']],
   bar: ['Bars and clubs', ['bar', 'night_club']],
@@ -17,7 +19,7 @@ const GROUPS = {
 // Stop a little before Google's monthly free amounts (5,000 / 5,000 / 5,000 / 1,000).
 const LIMITS = { nearby: 4500, text: 4500, details: 4500, contact: 900 };
 
-const COLORS = { new: '#9e1b1b', client: '#1f6b35', yes: '#3f8f2c', maybe: '#a86400', back: '#3a5fb0', no: '#6f6863' };
+const COLORS = { new: '#9e1b1b', client: '#1f6b35', yes: '#3f8f2c', maybe: '#a86400', back: '#3a5fb0', no: '#6f6863', wait: '#4b4b8f' };
 const GLYPH = { new: '', client: '★', yes: '✓', maybe: '?', back: '↻', no: '×' };
 
 // ---- saved data ----
@@ -112,13 +114,13 @@ async function startMap() {
     center: { lat: last[0], lng: last[1] }, zoom: last[2], disableDefaultUI: true, zoomControl: true, gestureHandling: 'greedy', clickableIcons: false,
     styles: [{ featureType: 'poi', elementType: 'labels', stylers: [{ visibility: 'off' }] }, { featureType: 'poi.business', stylers: [{ visibility: 'off' }] }, { featureType: 'transit', stylers: [{ visibility: 'off' }] }]
   });
-  map.addListener('click', e => drawing && addPoint([e.latLng.lat(), e.latLng.lng()]));
+  map.addListener('click', e => { const p = [e.latLng.lat(), e.latLng.lng()]; if (picking) { picking = false; setStart(p); go('today'); } else if (drawing) addPoint(p); });
   map.addListener('idle', () => { const c = map.getCenter(); db.opts.view = [c.lat(), c.lng(), map.getZoom()]; save(false); });
   ready = true;
   drawMap(); render(); findPins();
 }
-const toLive = p => ({ id: p.id, name: p.displayName || 'Unnamed place', address: p.formattedAddress || '', lat: p.location.lat(), lng: p.location.lng(), closed: p.businessStatus && p.businessStatus !== 'OPERATIONAL' });
-const FIELDS = ['id', 'displayName', 'location', 'formattedAddress', 'businessStatus'];
+const toLive = p => ({ id: p.id, name: p.displayName || 'Unnamed place', address: p.formattedAddress || '', lat: p.location.lat(), lng: p.location.lng(), type: p.primaryType || '', closed: p.businessStatus && p.businessStatus !== 'OPERATIONAL' });
+const FIELDS = ['id', 'displayName', 'location', 'formattedAddress', 'businessStatus', 'primaryType'];
 function keep(p) {
   live.set(p.id, p);
   if (db.places[p.id]) db.places[p.id].pos = { lat: p.lat, lng: p.lng, t: Date.now() };
@@ -130,9 +132,9 @@ async function nearby(q) {
   const { places } = await Place.searchNearby({ fields: FIELDS, locationRestriction: { center: { lat: q.lat, lng: q.lng }, radius: q.radius }, includedTypes: types, maxResultCount: 20 });
   return places.map(toLive);
 }
-async function textSearch(textQuery, n) {
+async function textSearch(textQuery, n, near) {
   spend('text');
-  const { places } = await Place.searchByText({ textQuery, fields: FIELDS, locationBias: { center: { lat: 31.7619, lng: -106.485 }, radius: 45000 }, maxResultCount: n });
+  const { places } = await Place.searchByText({ textQuery, fields: FIELDS, locationBias: near ? { center: { lat: near[0], lng: near[1] }, radius: 3000 } : { center: { lat: 31.7619, lng: -106.485 }, radius: 45000 }, maxResultCount: n });
   return (places || []).map(toLive);
 }
 // Saved places without a position (from another device, or older than 30 days) need one to show on the map.
@@ -196,7 +198,7 @@ function drawMap() {
     let m = markers.get(id);
     if (!m) {
       m = new google.maps.Marker({ map, position: { lat: p.lat, lng: p.lng } });
-      m.addListener('click', () => drawing ? addPoint([p.lat, p.lng]) : openPlace(id));
+      m.addListener('click', () => picking ? (picking = false, setStart([p.lat, p.lng]), go('today')) : drawing ? addPoint([p.lat, p.lng]) : openPlace(id));
       markers.set(id, m);
     }
     m.setTitle(`${nameOf(id)} (${C.RESULTS[s]})`);
@@ -239,6 +241,7 @@ function renderFoot() {
   if (drawing) return f.replaceChildren(h('div', {}, h('b', {}, drawing.kind === 'street' ? 'Tap along the street' : 'Tap the corners of the zone'),
     h('div', { className: 'soft' }, drawing.kind === 'street' ? 'Start at one end. Add a point at each bend.' : 'Three or more corners. You can move the map between taps.'),
     h('div', { className: 'row' }, btn('Save', nameZone, 'main', { disabled: drawing.pts.length < (drawing.kind === 'street' ? 2 : 3) }), btn('Undo', () => { drawing.pts.pop(); paintDraw(); }, '', { disabled: !drawing.pts.length }), btn('Cancel', () => { drawing = null; paintDraw(); }))));
+  if (picking) return f.replaceChildren(h('div', {}, h('b', {}, 'Tap your starting point'), h('div', { className: 'soft' }, 'Move and zoom the map, then tap the exact spot.'), h('div', { className: 'row' }, btn('Cancel', () => { picking = false; renderFoot(); }))));
   if (busy) return f.replaceChildren(h('div', {}, h('b', {}, `Finding places: ${busy.found}`), h('div', { className: 'soft' }, `${busy.calls} searches done`)));
   if (!z) {
     const n = onMap().length;
@@ -330,23 +333,28 @@ function typesSheet() {
 // ---- one place: details and visit form ----
 let current = null;
 const drafts = { get: id => { try { return JSON.parse(localStorage.getItem(STORE + '.draft') || '{}')[id]; } catch (e) { } }, set: (id, d) => { try { localStorage.setItem(STORE + '.draft', JSON.stringify(d ? { [id]: d } : {})); } catch (e) { } } };
-function openPlace(id, edit) {
+function openPlace(id, edit, how) {
   current = id;
   const r = db.places[id] || { visits: [] }, l = live.get(id), s = C.status(r), p = posOf(id), inPlan = todayPlan().includes(id);
-  const d = edit ? { result: edit.result, price: edit.price, notes: edit.notes, at: edit.at, contact: r.contact, phone: r.phone, wants: r.wants, follow: r.follow }
-    : drafts.get(id) || { result: '', price: false, notes: '', at: '', contact: r.contact, phone: r.phone, wants: r.wants, follow: '' };
+  const d = edit ? { result: edit.result, how: edit.how || '', samples: edit.samples, kind: r.kind, price: edit.price, notes: edit.notes, at: edit.at, contact: r.contact, phone: r.phone, wants: r.wants, follow: r.follow }
+    : drafts.get(id) || { result: '', how: '', samples: false, kind: r.kind, price: false, notes: '', at: '', contact: r.contact, phone: r.phone, wants: r.wants, follow: '' };
   d.wants = [...(d.wants || [])];
+  if (how) d.how = how;
+  if (!d.kind && l) d.kind = C.kindOf(l.name, l.type);
   const title = h('h1', {}, nameOf(id) || 'Saved place'), addr = h('p', { className: 'soft' }, l ? l.address : '');
   if (!l) details(id).then(x => { if (current === id) { title.textContent = nameOf(id); addr.textContent = x.address; } }).catch(() => { if (!addr.textContent) addr.textContent = 'Name and address will show when Google is reachable.'; });
   const remember = () => { if (!edit) drafts.set(id, d); };
   const field = (k, label, tag = 'input', more = {}) => [h('label', { htmlFor: 'f-' + k }, label), h(tag, { id: 'f-' + k, value: d[k] || '', oninput: e => { d[k] = e.target.value; remember(); }, ...more })];
   const results = h('div', { className: 'pick' });
-  const paint = () => results.replaceChildren(...['yes', 'maybe', 'back', 'no', 'client'].map(k => btn(C.RESULTS[k], () => { d.result = k; if (k === 'no') setFollow(''); remember(); paint(); }, '', { 'aria-pressed': String(d.result === k), style: `--c:${COLORS[k]}` }))); 
+  const paint = () => results.replaceChildren(...['yes', 'maybe', 'back', 'no', 'client', ...(d.how ? ['wait'] : [])].map(k => btn(C.RESULTS[k], () => { d.result = k; if (k === 'no') setFollow(''); remember(); paint(); }, '', { 'aria-pressed': String(d.result === k), style: `--c:${COLORS[k]}` }))); 
+  const hows = h('div', { className: 'pick' }), kinds = h('div', { className: 'pick' });
+  const paintH = () => hows.replaceChildren(...[['', 'Visit'], ['call', 'Call'], ['text', 'Text']].map(([k, t]) => btn(t, () => { d.how = k; if (!k && d.result === 'wait') d.result = ''; remember(); paintH(); paint(); }, '', { 'aria-pressed': String((d.how || '') === k) })));
+  const paintK = () => kinds.replaceChildren(...Object.entries(C.KINDS).map(([k, t]) => btn(t, () => { d.kind = k; remember(); paintK(); }, '', { 'aria-pressed': String(d.kind === k) })));
   const wants = h('div', { className: 'pick' });
   const paintW = () => wants.replaceChildren(...PRODUCTS.map(k => btn(k, () => { d.wants = d.wants.includes(k) ? d.wants.filter(x => x !== k) : [...d.wants, k]; remember(); paintW(); }, '', { 'aria-pressed': String(d.wants.includes(k)) })));
   const follow = h('input', { type: 'date', id: 'f-follow', value: d.follow || '', onchange: e => { d.follow = e.target.value; remember(); } });
   const setFollow = v => { d.follow = follow.value = v; remember(); };
-  paint(); paintW();
+  paint(); paintW(); paintH(); paintK();
   const contactBox = h('div', {});
   const nav = p && `https://www.google.com/maps/dir/?api=1&destination=${p.lat},${p.lng}&destination_place_id=${encodeURIComponent(id)}`;
   openSheet(
@@ -358,19 +366,21 @@ function openPlace(id, edit) {
           /^https?:/.test(g.websiteURI || '') ? h('p', {}, h('a', { href: g.websiteURI, target: '_blank', rel: 'noopener' }, 'Website')) : '',
           h('p', { className: 'soft', style: 'white-space:pre-line' }, ((g.regularOpeningHours || {}).weekdayDescriptions || ['No hours listed.']).join('\n')));
       } catch (x) { e.target.disabled = false; toast(ready ? explain(x) : 'Google Maps is not ready yet.'); } })), contactBox,
-    h('h2', {}, edit ? 'Edit visit' : 'Log a visit'),
+    reachRow(id), h('h2', {}, edit ? 'Edit entry' : 'Log a visit, call or text'), hows,
     h('label', { id: 'l-res' }, 'Are they interested?'), results,
-    h('label', { className: 'check' }, h('input', { type: 'checkbox', id: 'f-price', checked: !!d.price, onchange: e => { d.price = e.target.checked; remember(); } }), 'I left a price list'),
+    h('label', { className: 'check' }, h('input', { type: 'checkbox', id: 'f-price', checked: !!d.price, onchange: e => { d.price = e.target.checked; remember(); } }), 'I left or sent a price list'),
+    h('label', { className: 'check' }, h('input', { type: 'checkbox', id: 'f-samples', checked: !!d.samples, onchange: e => { d.samples = e.target.checked; remember(); } }), 'I left samples'),
     field('contact', 'Contact name', 'input', { autocomplete: 'off' }), field('phone', 'Contact phone or email', 'input', { autocomplete: 'off' }),
+    h('label', {}, 'Kind of place'), kinds,
     h('label', {}, 'What could they buy?'), wants,
     field('notes', 'Notes', 'textarea', { rows: 3 }),
-    h('label', { htmlFor: 'f-follow' }, 'Follow up on'), follow,
+    h('label', { htmlFor: 'f-follow' }, 'Follow up on (blank: the app suggests when)'), follow,
     h('div', { className: 'row' }, [['Tomorrow', 1], ['1 week', 7], ['2 weeks', 14]].map(([t, n]) => btn(t, () => setFollow(C.addDays(C.day(), n)), 'chip')), btn('None', () => setFollow(''), 'chip')),
-    field('at', 'Visit date (blank means today)', 'input', { type: 'date', max: C.day() }),
-    h('div', { className: 'row' }, btn(edit ? 'Save changes' : 'Save visit', () => saveVisit(id, d, edit), 'main grow')),
-    r.visits.length ? h('h2', {}, 'Past visits') : null,
-    [...r.visits].sort((a, b) => a.at < b.at ? 1 : -1).map(v => h('div', { className: 'visit' }, h('b', {}, `${niceDay(v.at)}: ${C.RESULTS[v.result]}`), v.price ? ' (price list left)' : '', v.notes ? h('div', { style: 'white-space:pre-line' }, v.notes) : null,
-      h('div', {}, btn('Edit', () => openPlace(id, v), 'plain'), ' ', btn('Delete', () => { const i = r.visits.indexOf(v); if (i < 0) return openPlace(id); r.visits.splice(i, 1); save(); refresh(); openPlace(id); toast('Visit deleted.', 'Undo', () => { r.visits.splice(i, 0, v); save(); refresh(); if (current === id) openPlace(id); }); }, 'plain')))),
+    field('at', 'Date (blank means today)', 'input', { type: 'date', max: C.day() }),
+    h('div', { className: 'row' }, btn(edit ? 'Save changes' : 'Save', () => saveVisit(id, d, edit), 'main grow')),
+    r.visits.length ? h('h2', {}, 'History') : null,
+    [...r.visits].sort((a, b) => a.at < b.at ? 1 : -1).map(v => h('div', { className: 'visit' }, h('b', {}, `${niceDay(v.at)}, ${v.how || 'visit'}: ${C.RESULTS[v.result]}`), v.price || v.samples ? ` (${[v.price && 'price list', v.samples && 'samples'].filter(Boolean).join(' and ')})` : '', v.notes ? h('div', { style: 'white-space:pre-line' }, v.notes) : null,
+      h('div', {}, btn('Edit', () => openPlace(id, v), 'plain'), ' ', btn('Delete', () => { const i = r.visits.indexOf(v); if (i < 0) return openPlace(id); r.visits.splice(i, 1); save(); refresh(); openPlace(id); toast('Entry deleted.', 'Undo', () => { r.visits.splice(i, 0, v); save(); refresh(); if (current === id) openPlace(id); }); }, 'plain')))),
     h('h2', {}, 'This place'), h('label', { htmlFor: 'f-label' }, 'Your own name for it (optional)'),
     h('input', { id: 'f-label', value: r.label || '', onchange: e => { const x = own(id); x.label = e.target.value.trim(); save(); title.textContent = nameOf(id); refresh(); } }),
     h('div', { className: 'row' }, btn(r.hidden ? 'Show this place again' : 'Hide: not a fit', () => { const x = own(id), was = x.hidden; x.hidden = !was; save(); closeSheet(); refresh(); toast(was ? 'Showing again.' : 'Hidden.', 'Undo', () => { x.hidden = was; save(); refresh(); }); })),
@@ -379,14 +389,73 @@ function openPlace(id, edit) {
 function own(id) { const r = rec(id), l = live.get(id); if (l) r.pos = { lat: l.lat, lng: l.lng, t: Date.now() }; return r; }
 function saveVisit(id, d, edit) {
   if (!d.result) { toast('Choose if they are interested first.'); $('l-res').scrollIntoView({ block: 'center' }); return; }
+  if (d.result === 'wait' && !d.how) d.result = '';
   const r = own(id), v = edit || { id: Date.now() + '-' + Math.random().toString(36).slice(2, 7) };
   Object.assign(v, { at: d.at || C.day(), result: d.result, price: !!d.price, notes: (d.notes || '').trim() });
+  for (const [k, x] of [['how', d.how], ['samples', d.samples]]) if (x) v[k] = x; else delete v[k];
+  if (d.kind) r.kind = d.kind;
   if (!r.visits.includes(v)) r.visits.push(v);
   Object.assign(r, { contact: (d.contact || '').trim(), phone: (d.phone || '').trim(), wants: d.wants, follow: d.follow || '' });
   if (!save()) return;
-  drafts.set(id, null); closeSheet(); refresh(); toast('Visit saved.');
+  drafts.set(id, null); closeSheet(); refresh(); toast('Saved.');
 }
 function refresh() { drawMap(); render(); }
+
+// ---- suggestions ----
+const home = () => { const s = (db.prefs || {}).start; return s ? [s.lat, s.lng] : null; };
+const prospect = s => 1.4 - C.kindRate(db, C.kindOf(nameOf(s.id), (live.get(s.id) || {}).type)).p;
+const phoneOf = r => { const m = String(r && r.phone || '').replace(/[^+\d]/g, ''); return m.replace(/\D/g, '').length >= 10 && !/@/.test(r.phone) ? m : ''; };
+function reachRow(id) { // call or text, then come back to a form ready to log it
+  const r = db.places[id], num = phoneOf(r); if (!num) return null;
+  const gave = r.visits.some(v => v.samples), hi = `Hi${r.contact ? ' ' + r.contact.split(' ')[0] : ''}, thank you for your time. ${gave ? 'What did you think of the samples?' : 'Would you like to try some samples of our products?'}`;
+  const log = how => () => setTimeout(() => openPlace(id, null, how), 300);
+  return h('div', { className: 'row' }, h('a', { className: 'btn', href: 'tel:' + num, onclick: log('call') }, 'Call'), h('a', { className: 'btn', href: `sms:${num}?body=${encodeURIComponent(hi)}`, onclick: log('text') }, 'Text'));
+}
+let skip = 0, showIdeas = false;
+const ideas = () => C.suggest({ db, today: C.day(), start: home(), posOf, open: z => visibleIds(z).filter(id => !(db.places[id] || {}).hidden), areas: AREAS, stops: STOPS, skip });
+async function newNear(area, at, n, taken) { // local places not visited yet, best kind first
+  const kind = C.bestKind(db), found = await textSearch(`${C.KINDS[kind]}${area ? ` on ${area}` : ''}, El Paso area, Texas`, 20, at);
+  const ok = found.filter(p => !p.closed && !C.isChain(p.name) && !taken.has(p.id) && C.status(db.places[p.id]) === 'new' && !(db.places[p.id] || {}).hidden && C.metres(at, [p.lat, p.lng]) < 12000);
+  ok.forEach(p => live.set(p.id, p));
+  return C.order(ok, home() || at, prospect).slice(0, n).map(p => p.id);
+}
+async function useIdea(i, b) {
+  if (!ready) return toast('Google Maps is not ready yet.');
+  b.disabled = true; b.textContent = 'Planning…';
+  try {
+    if (i.type === 'zone') {
+      const z = db.zones.find(x => x.id === i.zoneId); if (!z) return renderToday();
+      zoneId = z.id; leftover = null;
+      if (!(z.ids || []).some(x => live.has(x))) await loadZone();
+      const backs = C.leads(db, C.day()).map(l => l.id).filter(id => (z.ids || []).includes(id) && !todayPlan().includes(id)).slice(0, 3);
+      if (backs.length) setPlan([...todayPlan(), ...backs]);
+      if (todayPlan().length < STOPS || !backs.length) await pickStops(z);
+    } else {
+      const old = todayPlan(), base = i.type === 'leads' ? i.ids : [], room = STOPS - base.length;
+      const more = room > 0 ? await newNear(i.type === 'area' ? i.area.name : '', i.type === 'area' ? i.area.at : i.at, room, new Set([...old, ...base])) : [];
+      const all = [...base, ...more];
+      if (!all.length) { toast('No new places found there. Try another idea.'); return; }
+      all.forEach(own);
+      const st = all.filter(posOf).map(id => ({ id, lat: posOf(id).lat, lng: posOf(id).lng }));
+      setPlan([...old, ...C.order(st, home() || undefined).map(x => x.id)]);
+    }
+    showIdeas = false; go('today');
+  } catch (e) { toast(explain(e)); }
+  finally { b.disabled = false; b.textContent = 'Use this plan'; }
+}
+function ideasBox() {
+  const list = ideas();
+  return h('div', {}, h('h2', {}, 'Ideas for today'),
+    !home() ? h('div', { className: 'empty', style: 'margin-bottom:12px' }, h('b', {}, 'Where do you start from?'), h('p', {}, 'Set your starting point so ideas consider the drive.'), startButtons()) : '',
+    list.map(i => h('div', { className: 'idea' }, h('b', {}, i.title), h('ul', {}, i.why.map(w => h('li', {}, w))), btn('Use this plan', e => useIdea(i, e.target), 'main'))),
+    h('div', { className: 'row' }, btn('Show other ideas', () => { skip++; renderToday(); })));
+}
+function setStart(p) { db.prefs = { ...db.prefs, start: { lat: p[0], lng: p[1] } }; save(); closeSheet(); render(); toast('Starting point saved.'); }
+function startButtons() {
+  return h('div', { className: 'row' }, btn('I am there now', async () => { const p = await locate(); if (p) setStart(p); }, 'main'),
+    btn('Choose on the map', () => { zoneId = null; go('map'); picking = true; renderFoot(); }));
+}
+let picking = false;
 
 // ---- today ----
 function todayPlan() { return C.planIds(db, C.day()); }
@@ -396,8 +465,8 @@ async function pickStops(z) {
   const free = visibleIds(z).filter(id => live.has(id) && C.status(db.places[id]) === 'new' && !(db.places[id] || {}).hidden && !todayPlan().includes(id));
   if (!free.length) return toast('No unvisited places left here. Try another zone.');
   const pos = await locate(true), stops = free.map(id => ({ id, ...posOf(id) }));
-  const start = pos && C.metres(pos, [stops[0].lat, stops[0].lng]) < 60000 ? pos : z.pts[0];
-  const picked = C.order(stops, start).slice(0, Math.max(1, STOPS - todayPlan().length)).map(s => s.id);
+  const start = pos && C.metres(pos, [stops[0].lat, stops[0].lng]) < 60000 ? pos : home() || z.pts[0];
+  const picked = C.order(stops, start, prospect).slice(0, Math.max(1, STOPS - todayPlan().length)).map(s => s.id);
   picked.forEach(own); setPlan([...todayPlan(), ...picked]); go('today');
 }
 function item(id, extra, n) {
@@ -406,18 +475,22 @@ function item(id, extra, n) {
   return h('button', { type: 'button', className: 'item', onclick: () => openPlace(id) }, dot(s, n), h('span', { className: 't' }, b, sub));
 }
 function renderToday() {
-  const t = C.day(), plan = todayPlan(), due = C.due(db, t).filter(id => !plan.includes(id));
+  const t = C.day(), plan = todayPlan(), due = C.leads(db, t).filter(l => !plan.includes(l.id)).slice(0, 12);
   const left = plan.filter(id => !(db.places[id] || { visits: [] }).visits.some(v => v.at === t)), ll = left.map(posOf).filter(Boolean);
   const route = ll.length > 1 && `https://www.google.com/maps/dir/?api=1&travelmode=driving&destination=${ll.at(-1).lat},${ll.at(-1).lng}&waypoints=${ll.slice(0, -1).slice(0, 9).map(p => p.lat + ',' + p.lng).join('%7C')}`;
   const ic = (label, text, fn, off) => btn(text, fn, 'ic', { disabled: off, 'aria-label': label, title: label });
   $('v-today').replaceChildren(h('header', {}, h('p', { className: 'soft' }, niceDay(t)), h('h1', {}, plan.length ? `${plan.length - left.length} of ${plan.length} stops done` : 'Today')),
     plan.length ? h('div', { className: 'card' }, plan.map((id, i) => h('div', { className: 'stop' }, item(id, '', i + 1), ic('Move up', '↑', () => { const p = [...plan]; p.splice(i - 1, 0, p.splice(i, 1)[0]); setPlan(p); }, !i), ic('Remove from today', '×', () => togglePlan(id)))))
-      : h('div', { className: 'empty' }, h('b', {}, 'No stops planned yet'), h('p', {}, `Open a zone on the map and tap Pick ${STOPS} stops, or add places one at a time.`), btn(wide.matches ? 'Choose a zone' : 'Go to the map', () => go('map'), 'main')),
+      : '',
+    !plan.length || showIdeas ? ideasBox() : '',
     h('div', { className: 'row' }, route ? h('a', { className: 'btn main', href: route, target: '_blank', rel: 'noopener' }, 'Drive the whole route') : '',
       left.length > 2 ? btn('Shortest order', async () => { const pos = await locate(true), st = left.filter(posOf).map(id => ({ id, lat: posOf(id).lat, lng: posOf(id).lng })); setPlan([...plan.filter(id => !left.includes(id)), ...C.order(st, pos).map(s => s.id), ...left.filter(id => !posOf(id))]); }) : ''),
+    plan.length && !showIdeas ? h('div', { className: 'row' }, btn('Suggest more stops', () => { showIdeas = true; renderToday(); })) : '',
     left.length ? h('p', { className: 'soft' }, 'Good hours to drop in: 9 to 11 am and 2 to 5 pm, away from meal rushes.') : '',
     h('h2', {}, 'Follow-ups'),
-    due.length ? h('div', { className: 'card' }, due.map(id => h('div', { className: 'stop' }, item(id, 'Due ' + niceDay(db.places[id].follow)), btn('Add', () => togglePlan(id))))) : h('p', { className: 'soft' }, 'Nothing due. Follow-up dates you set on a visit show here.'));
+    due.length ? h('div', { className: 'card' }, due.map(l => h('div', { className: 'follow' }, item(l.id, l.why + (l.tryVisit ? '. Try a visit' : '')),
+      h('div', { className: 'row' }, [...(reachRow(l.id) || { childNodes: [] }).childNodes], btn('Add stop', () => togglePlan(l.id)), btn('Later', () => { const r = db.places[l.id], was = r.follow; r.follow = C.addDays(t, 3); save(); refresh(); toast('Moved 3 days ahead.', 'Undo', () => { r.follow = was || ''; save(); refresh(); }); }, 'plain')))))
+      : h('p', { className: 'soft' }, 'Nothing due. Interested places and samples come back here after a few days.'));
 }
 
 // ---- places ----
@@ -477,11 +550,13 @@ function renderProgress() {
   const old = sync.state !== 'on' && db.dirty > 0 && Date.now() - (db.lastBackup || 0) > 7 * 864e5 && s.visited > 0;
   $('v-progress').replaceChildren(h('h1', {}, `${s.visited} place${s.visited === 1 ? '' : 's'} visited`),
     old ? h('div', { className: 'warn' }, 'Your visits are saved only in this browser on this device. Save a backup to keep them safe.') : '',
-    h('div', { className: 'figs' }, [[s.by.client || 0, 'clients'], [s.by.yes || 0, 'interested'], [s.monthVisits, 'visits this month'], [s.priceLists, 'have your price list']].map(([n, t]) => h('div', {}, h('b', {}, String(n)), t))),
+    h('div', { className: 'figs' }, [[s.by.client || 0, 'clients'], [s.by.yes || 0, 'interested'], [s.monthVisits, 'visits this month'], [s.priceLists, 'have your price list'], [s.monthCalls, 'calls and texts this month'], [Object.values(db.places).filter(r => r.visits.some(v => v.samples)).length, 'got samples']].map(([n, t]) => h('div', {}, h('b', {}, String(n)), t))),
+    h('h2', {}, 'What works best'), C.patterns(db).length ? h('div', {}, C.patterns(db).slice(0, 6).map(p => h('div', { className: 'zone' }, h('b', {}, p.label), h('div', { className: 'bar' }, h('i', { style: `width:${100 * p.won / p.n}%` })), h('span', { className: 'soft' }, `${p.won} of ${p.n} interested or clients`)))) : h('p', { className: 'soft' }, 'After 3 visits to one kind of place or zone, this shows where you win the most interest.'),
     h('h2', {}, 'Zones'), h('div', {}, db.zones.length ? db.zones.map(z => { const c = C.coverage({ ids: visibleIds(z) }, db); return h('div', { className: 'zone' }, h('b', {}, z.name), h('div', { className: 'bar' }, h('i', { style: `width:${c.total ? 100 * c.done / c.total : 0}%` })), h('span', { className: 'soft' }, `${c.done} of ${c.total} visited `), btn('Open', () => { go('map'); if (z.id !== zoneId) pickZone(z.id); }, 'plain')); }) : h('p', {}, 'No zones yet. Draw one on the map.')),
     h('h2', {}, 'Phone and computer'), syncBox(),
     h('h2', {}, 'Backup'), h('p', {}, db.lastBackup ? `Last backup: ${new Date(db.lastBackup).toLocaleDateString('en-US')}` : 'No backup yet.'),
     h('div', { className: 'row' }, btn('Save a backup', backup, 'main'), h('label', { className: 'btn', style: 'margin:0', htmlFor: 'restore' }, 'Bring back a backup'), h('input', { type: 'file', id: 'restore', accept: '.json,application/json', style: 'position:absolute;opacity:0;width:1px;height:1px;min-height:0;padding:0', onchange: restore }), btn('Export for Excel', exportCsv)),
+    h('h2', {}, 'Starting point'), h('p', {}, home() ? 'Saved. Ideas consider the drive from there.' : 'Not set yet.'), startButtons(),
     h('h2', {}, 'Google use this month'), h('p', { className: 'soft' }, `Zone searches ${u.nearby || 0} of ${LIMITS.nearby}. List searches ${u.text || 0} of ${LIMITS.text}. Place names ${u.details || 0} of ${LIMITS.details}. Phone and hours ${u.contact || 0} of ${LIMITS.contact}. The app stops at these numbers to stay inside Google's free monthly amounts.`),
     h('div', { className: 'row' }, btn('Change Google key', () => setup())));
 }
@@ -491,8 +566,8 @@ async function give(name, type, text) {
   const a = h('a', { href: URL.createObjectURL(file), download: name }); document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 60000); return true;
 }
 async function backup() {
-  const { places, zones, plan } = db;
-  if (await give(`client-finder-${C.day()}.json`, 'application/json', JSON.stringify({ v: 1, places, zones, plan }))) { db.lastBackup = Date.now(); db.dirty = 0; save(false); renderProgress(); toast('Backup saved.'); }
+  const { places, zones, plan, prefs } = db;
+  if (await give(`client-finder-${C.day()}.json`, 'application/json', JSON.stringify({ v: 1, places, zones, plan, prefs }))) { db.lastBackup = Date.now(); db.dirty = 0; save(false); renderProgress(); toast('Backup saved.'); }
 }
 async function restore(e) {
   const f = e.target.files[0]; if (!f) return;
@@ -500,8 +575,8 @@ async function restore(e) {
 }
 function exportCsv() { // only your own notes, not Google's details
   const q = v => { v = String(v ?? ''); if (/^[=+\-@\t]/.test(v)) v = "'" + v; return `"${v.replace(/"/g, '""')}"`; };
-  const rows = [['Your name for it', 'Contact', 'Phone or email', 'Date', 'Result', 'Price list left', 'Could buy', 'Notes', 'Follow up', 'Google Maps link']];
-  for (const [id, r] of Object.entries(db.places)) for (const v of r.visits) rows.push([r.label, r.contact, r.phone, v.at, C.RESULTS[v.result], v.price ? 'Yes' : 'No', (r.wants || []).join('; '), v.notes, r.follow, `https://www.google.com/maps/place/?q=place_id:${id}`]);
+  const rows = [['Your name for it', 'Contact', 'Phone or email', 'Date', 'How', 'Result', 'Price list left', 'Samples left', 'Kind of place', 'Could buy', 'Notes', 'Follow up', 'Google Maps link']];
+  for (const [id, r] of Object.entries(db.places)) for (const v of r.visits) rows.push([r.label, r.contact, r.phone, v.at, v.how || 'visit', C.RESULTS[v.result], v.price ? 'Yes' : 'No', v.samples ? 'Yes' : 'No', C.KINDS[r.kind] || '', (r.wants || []).join('; '), v.notes, r.follow, `https://www.google.com/maps/place/?q=place_id:${id}`]);
   give(`visits-${C.day()}.csv`, 'text/csv', '\ufeff' + rows.map(r => r.map(q).join(',')).join('\r\n'));
 }
 function setup(problem) {

@@ -6,6 +6,9 @@ A phone web app for finding restaurants, bars and other food businesses by zone 
 - `app.js`: the app. Products, stops per day, towns, business types and monthly limits are at the top.
 - No build step and no server. Any HTTPS static host works.
 
+## Suggestions
+`suggest` in `core.js` offers up to three plans: go back to leads, continue a zone, or try a new area. Follow-up days, when to give up and the target kind of place are in `RULES`; new areas are in `AREAS` in `app.js`. It uses plain rules and the logged visits, no AI service.
+
 ## Google setup (once)
 1. In Google Cloud, create a project and turn on billing.
 2. Enable **Maps JavaScript API** and **Places API (New)**.

@@ -38,7 +38,7 @@ test('status, stats, coverage, due', () => {
   db.places.b = { visits: [{ id: 3, at: '2026-11-20', result: 'no' }], follow: '2026-12-30' };
   db.places.c = { visits: [], hidden: true };
   a.equal(C.status(db.places.a), 'client'); a.equal(C.status(undefined), 'new');
-  a.deepEqual(C.stats(db, '2026-12-22'), { visited: 2, by: { client: 1, no: 1 }, monthVisits: 2, priceLists: 1 });
+  a.deepEqual(C.stats(db, '2026-12-22'), { visited: 2, by: { client: 1, no: 1 }, monthVisits: 2, monthCalls: 0, priceLists: 1 });
   a.deepEqual(C.coverage({ ids: ['a', 'b', 'c', 'd'] }, db), { total: 3, done: 2 });
   a.deepEqual(C.due(db, '2026-12-22'), ['a']);
   a.equal(C.addDays('2026-12-28', 7), '2027-01-04');
@@ -101,4 +101,36 @@ test('map filters', () => {
   db.plan = { date: t, ids: ['x'] };
   db.places.a = { visits: [{ id: 1, at: t, result: 'client', price: true }], follow: '2026-12-30' }; db.places.b = { visits: [{ id: 2, at: t, result: 'yes' }], follow: t };
   a.deepEqual(['all', 'new', 'plan', 'visited', 'client', 'yes', 'due', 'price', 'no'].map(on), ['abx', 'x', 'x', 'ab', 'a', 'b', 'b', 'a', '']);
+});
+const T = '2026-12-23', V = (days, result, more = {}) => ({ id: result + days, at: C.addDays(T, -days), result, ...more });
+test('when to follow up', () => {
+  const L = (...visits) => C.lead({ visits }, T);
+  a.equal(L(V(4, 'yes', { samples: true })).late, 0); a.equal(L(V(3, 'yes', { samples: true })).late, -1);
+  a.equal(L(V(5, 'yes')).late, 0); a.equal(L(V(10, 'maybe')).late, 0); a.match(L(V(4, 'maybe', { samples: true })).why, /samples 4 days ago/);
+  a.equal(L(V(60, 'client')), null); a.equal(C.lead({ visits: [V(60, 'client')], follow: T }, T).late, 0);
+  a.equal(L(V(40, 'no'), V(80, 'no'), V(120, 'no')), null); a.ok(L(V(40, 'no'), V(80, 'no')).late > 0);
+  a.equal(L(V(9, 'yes'), V(6, 'wait', { how: 'call' }), V(5, 'wait', { how: 'text' }), V(4, 'wait', { how: 'call' })), null);
+  const one = { visits: [V(9, 'yes'), V(3, 'wait', { how: 'call' })] }; a.equal(C.status(one), 'yes'); a.equal(C.lead(one, T).late, 0); a.ok(C.lead(one, T).tryVisit);
+  a.equal(C.status({ visits: [V(1, 'wait', { how: 'call' })] }), 'new');
+});
+test('kinds of place', () => {
+  a.equal(C.kindOf('Lupita', 'mexican_restaurant'), 'mexican'); a.equal(C.kindOf('Tacos El Rey', 'restaurant'), 'mexican'); a.equal(C.kindOf('X', 'sports_bar'), 'bar');
+  a.equal(C.kindOf('X', 'juice_bar'), 'cafe'); a.equal(C.kindOf('Barbara', 'restaurant'), 'other'); a.equal(C.kindOf('X', 'barbecue_restaurant'), 'other');
+});
+test('suggestions: leads, best zone, new area, and learning', () => {
+  const db = C.blank(), at = {}, near = (i, k) => { at[i] = { lat: 31.77 + k * .001, lng: -106.38 }; };
+  const areas = [{ name: 'Far St', at: [31.9, -106.6] }, { name: 'Near St', at: [31.76, -106.36] }, { name: 'Good', at: [31.79, -106.38] }], open = z => z.ids;
+  const go = (skip = 0) => C.suggest({ db, today: T, start: [31.77, -106.38], posOf: i => at[i], open, areas, skip });
+  a.deepEqual(go().map(x => x.title), ['Try Near St', 'Try Good']);
+  const sq = k => [[31.77 + k, -106.38], [31.771 + k, -106.38], [31.771 + k, -106.379]];
+  db.zones = [{ id: 'z1', name: 'Bad', pts: sq(0), ids: ['b1', 'b2', 'b3', 'b4', 'b5'] }, { id: 'z2', name: 'Good', pts: sq(.01), ids: ['g1', 'g2', 'g3', 'g4', 'g5'] }];
+  ['b1', 'b2', 'b3'].forEach((i, k) => { near(i, k); db.places[i] = { kind: 'mexican', visits: [V(2, 'no')] }; });
+  ['g1', 'g2', 'g3'].forEach((i, k) => { near(i, k + 10); db.places[i] = { kind: 'bar', visits: [V(6, 'yes')] }; });
+  const s = go(); a.deepEqual(s.map(x => x.type), ['leads', 'zone', 'area']); a.equal(s[0].ids.length, 3); a.equal(s[1].zoneId, 'z2'); a.equal(s[2].area.name, 'Near St');
+  a.equal(go(1)[1].zoneId, 'z1'); a.equal(C.bestKind(C.blank()), 'mexican'); a.equal(C.bestKind(db), 'bar'); a.equal(C.patterns(db)[0].won, 3);
+  a.deepEqual(C.suggest({ db: C.blank(), today: T, start: null, posOf: () => null, open, areas }).length, 2);
+});
+test('starting point syncs', () => {
+  const x = C.blank(), y = C.blank(), l = C.copyOf(x); x.prefs = { start: { lat: 1, lng: 2 } }; C.stamp(x, l, 9);
+  for (const [k, v] of C.toItems(x)) C.takeItem(y, k, v); a.equal(y.prefs.start.lng, 2);
 });
