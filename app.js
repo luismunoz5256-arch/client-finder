@@ -79,7 +79,20 @@ function spend(kind) {
 }
 const explain = e => /free Google limit/.test(e.message) ? e.message : navigator.onLine === false ? 'No internet connection. Your notes still work.' : `Google did not answer: ${e.message}`;
 
-window.gm_authFailure = () => { ready = false; setup('Google refused this key. Check that the key is right, that billing is on, and that this web address is allowed for it.'); };
+// Google names the exact problem only in the browser console, so read it from there.
+const REASONS = {
+  ApiNotActivatedMapError: 'Maps JavaScript API is not turned on in the project this key belongs to. Turn it on, wait a few minutes, then reload.',
+  BillingNotEnabledMapError: 'Billing is not turned on for the project this key belongs to. Link a billing account, then reload.',
+  RefererNotAllowedMapError: `This website is not allowed for the key. In the key's website restrictions, add exactly ${location.origin}/* then wait a few minutes and reload.`,
+  InvalidKeyMapError: 'Google does not recognize this key. Copy it again with the copy button and paste it here.',
+  ApiTargetBlockedMapError: 'The key is not allowed to use Maps JavaScript API. Add that API in the key\'s API restrictions.',
+  ExpiredKeyMapError: 'This key has expired or is too new. Wait five minutes and reload, or create another key.',
+  DeletedApiProjectMapError: 'The Google project for this key was deleted. Create a key in another project.'
+};
+let mapError = '';
+const logError = console.error;
+console.error = (...a) => { const m = /Google Maps JavaScript API error: (\w+)/.exec(a.map(String).join(' ')); if (m) mapError = m[1]; logError.apply(console, a); };
+window.gm_authFailure = () => { ready = false; setTimeout(() => setup((REASONS[mapError] || 'Google refused this key. Check that billing is on and that this web address is allowed for it.') + (mapError ? ` (Google code: ${mapError})` : '')), 300); };
 function loadGoogle() {
   if (!key()) return setup();
   if (window.google && window.google.maps) return;
@@ -448,12 +461,12 @@ function exportCsv() { // only your own notes, not Google's details
   give(`visits-${C.day()}.csv`, 'text/csv', '\ufeff' + rows.map(r => r.map(q).join(',')).join('\r\n'));
 }
 function setup(problem) {
-  const i = h('input', { id: 'gkey', autocomplete: 'off', spellcheck: false, value: key() });
+  const i = h('input', { id: 'gkey', autocomplete: 'off', placeholder: key() ? `Saved key ends in ${key().slice(-4)}` : '' });
   openSheet(h('h1', {}, 'Connect Google Maps'), problem ? h('p', { className: 'warn' }, problem) : null,
     h('p', {}, 'The app needs your own Google Maps key. You do this once.'),
     h('ol', {}, h('li', {}, 'Open ', h('a', { href: 'https://console.cloud.google.com/google/maps-apis', target: '_blank', rel: 'noopener' }, 'Google Maps Platform'), ' and create a project with billing.'), h('li', {}, 'Turn on Maps JavaScript API and Places API (New).'), h('li', {}, 'Create an API key. Limit it to those two APIs and to this website: ', h('b', { style: 'overflow-wrap:anywhere' }, location.origin + '/*')), h('li', {}, 'Paste the key here.')),
     h('label', { htmlFor: 'gkey' }, 'Google Maps key'), i,
-    h('div', { className: 'row' }, btn('Save key', () => { const v = i.value.trim(); if (!v) return toast('Paste your key first.'); try { localStorage.setItem(KEY, v); } catch (e) { return toast('This browser is blocking storage.'); } location.reload(); }, 'main'), btn('Later', () => closeSheet())),
+    h('div', { className: 'row' }, btn(key() ? 'Save and try again' : 'Save key', () => { const v = i.value.trim() || key(); if (!v) return toast('Paste your key first.'); try { localStorage.setItem(KEY, v); } catch (e) { return toast('This browser is blocking storage.'); } location.reload(); }, 'main'), btn('Later', () => closeSheet())),
     h('p', { className: 'soft' }, 'The key stays on this phone and is not in your backups.'));
 }
 
