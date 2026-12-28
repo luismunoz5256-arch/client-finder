@@ -3,8 +3,12 @@
 A phone web app for finding restaurants, bars and other food businesses by zone or street, and logging sales visits.
 
 - `core.js`: zone search, chain filter, stats, backup merge. Test with `node --test`.
+- `list.js`: reads a client list from Excel, CSV or text. Tested by `node --test` too.
 - `app.js`: the app. Products, stops per day, towns, business types and monthly limits are at the top.
 - No build step and no server. Any HTTPS static host works.
+
+## Uploading a client list
+Places, **Upload list** takes an .xlsx, .csv or .txt file, or pasted text. Columns: Name, Address, City, Status, Date, Notes, Contact, Phone (only Name is needed; other columns are added to the notes). Sheets, side-by-side columns or headings named "Visited", "Current clients" and "Lost clients" also set the status. Each place is matched with one Google text search and checked by you before saving. Places Google does not know are saved without a pin. Uploading the same file again adds nothing twice.
 
 ## Suggestions
 `suggest` in `core.js` offers up to three plans: go back to leads, continue a zone, or try a new area. Follow-up days, when to give up and the target kind of place are in `RULES`; new areas are in `AREAS` in `app.js`. It uses plain rules and the logged visits, no AI service.

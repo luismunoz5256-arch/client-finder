@@ -91,3 +91,6 @@ body:not([data-view=map]) :is(#mapbar,#mapfoot){display:none}
 }
 .idea{border:1px solid var(--line);border-radius:12px;padding:16px;margin-bottom:12px}.idea>b{font-size:18px}.idea ul{margin:6px 0 14px;padding-left:20px;color:var(--soft);font-size:15px}
 .follow{border-bottom:1px solid var(--line);padding-bottom:4px}.follow:last-child{border:0}.follow .item{border:0;padding-bottom:0}.follow .row{margin-left:42px;margin-top:8px}
+
+.head{display:flex;margin-bottom:10px;justify-content:space-between;align-items:flex-start;gap:12px}
+.head h1{margin:4px 0 0}

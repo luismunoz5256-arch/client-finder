@@ -9,7 +9,7 @@
 <link rel="icon" href="icon.png">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Roboto:wght@400;500;700;800&display=swap">
-<link rel="stylesheet" href="style.css?v=6">
+<link rel="stylesheet" href="style.css?v=7">
 </head>
 <body>
 <main>
@@ -23,7 +23,7 @@
   </section>
   <section id="v-today" class="view page" hidden></section>
   <section id="v-places" class="view page" hidden>
-    <h1>Places</h1>
+    <div class="head"><h1>Places</h1><button type="button" id="upload">Upload list</button></div>
     <label for="q" class="sr">Search places</label>
     <input id="q" type="search" autocomplete="off" placeholder="Name, street or contact">
     <div class="scroll" id="listfilters"></div>
@@ -40,8 +40,9 @@
 <div id="shade" hidden></div>
 <section id="sheet" role="dialog" aria-modal="true" tabindex="-1" hidden></section>
 <div id="toast" role="status" hidden></div>
-<script src="firebase-config.js?v=6"></script>
-<script src="core.js?v=6"></script>
-<script src="app.js?v=6"></script>
+<script src="firebase-config.js?v=7"></script>
+<script src="core.js?v=7"></script>
+<script src="list.js?v=7"></script>
+<script src="app.js?v=7"></script>
 </body>
 </html>

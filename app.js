@@ -1,6 +1,6 @@
 'use strict';
 {
-const C = window.Core, $ = id => document.getElementById(id);
+const C = window.Core, L = window.List, $ = id => document.getElementById(id);
 const STORE = 'clientfinder.v1', KEY = 'clientfinder.key';
 
 // ---- settings you may want to change ----
@@ -19,8 +19,8 @@ const GROUPS = {
 // Stop a little before Google's monthly free amounts (5,000 / 5,000 / 5,000 / 1,000).
 const LIMITS = { nearby: 4500, text: 4500, details: 4500, contact: 900 };
 
-const COLORS = { new: '#9e1b1b', client: '#1f6b35', yes: '#3f8f2c', maybe: '#a86400', back: '#3a5fb0', no: '#6f6863', wait: '#4b4b8f' };
-const GLYPH = { new: '', client: '★', yes: '✓', maybe: '?', back: '↻', no: '×' };
+const COLORS = { new: '#9e1b1b', client: '#1f6b35', lost: '#7a3e6d', yes: '#3f8f2c', maybe: '#a86400', back: '#3a5fb0', no: '#6f6863', wait: '#4b4b8f' };
+const GLYPH = { new: '', client: '★', lost: '!', yes: '✓', maybe: '?', back: '↻', no: '×' };
 
 // ---- saved data ----
 let db, storageBad = false;
@@ -40,6 +40,7 @@ const key = () => localStorage.getItem(KEY) || '';
 // Google's names and addresses live only in memory while the app is open.
 const live = new Map();
 const nameOf = id => (db.places[id] && db.places[id].label) || (live.get(id) || {}).name || '';
+const isOwn = id => id.startsWith('own-'); // kept without a Google match, so there is no pin
 const posOf = id => live.get(id) || (db.places[id] || {}).pos;
 
 // ---- small page helpers ----
@@ -142,7 +143,7 @@ let finding = false;
 async function findPins() {
   if (!ready || finding) return;
   finding = true;
-  const ids = Object.keys(db.places).filter(id => !posOf(id) && !db.places[id].hidden && (db.places[id].visits.length || todayPlan().includes(id))).slice(0, 150);
+  const ids = Object.keys(db.places).filter(id => !posOf(id) && !isOwn(id) && !db.places[id].hidden && (db.places[id].visits.length || todayPlan().includes(id))).slice(0, 150);
   let bad = 0;
   const work = async () => { while (ids.length && bad < 3) { try { await details(ids.shift()); } catch (e) { bad++; } } };
   await Promise.all([work(), work(), work(), work()]);
@@ -151,6 +152,7 @@ async function findPins() {
 const asking = new Map();
 function details(id) { // name and address for a saved place
   if (live.has(id)) return Promise.resolve(live.get(id));
+  if (isOwn(id)) return Promise.reject(new Error('not on Google'));
   if (!ready) return Promise.reject(new Error('map not ready'));
   if (!asking.has(id)) asking.set(id, (async () => {
     try { spend('details'); const p = new Place({ id }); await p.fetchFields({ fields: FIELDS }); const l = keep({ ...toLive(p), id }); save(false); return l; }
@@ -341,12 +343,12 @@ function openPlace(id, edit, how) {
   d.wants = [...(d.wants || [])];
   if (how) d.how = how;
   if (!d.kind && l) d.kind = C.kindOf(l.name, l.type);
-  const title = h('h1', {}, nameOf(id) || 'Saved place'), addr = h('p', { className: 'soft' }, l ? l.address : '');
-  if (!l) details(id).then(x => { if (current === id) { title.textContent = nameOf(id); addr.textContent = x.address; } }).catch(() => { if (!addr.textContent) addr.textContent = 'Name and address will show when Google is reachable.'; });
+  const title = h('h1', {}, nameOf(id) || 'Saved place'), addr = h('p', { className: 'soft' }, l ? l.address : isOwn(id) ? [r.addr, 'Not matched on Google Maps'].filter(Boolean).join(' · ') : '');
+  if (!l && !isOwn(id)) details(id).then(x => { if (current === id) { title.textContent = nameOf(id); addr.textContent = x.address; } }).catch(() => { if (!addr.textContent) addr.textContent = 'Name and address will show when Google is reachable.'; });
   const remember = () => { if (!edit) drafts.set(id, d); };
   const field = (k, label, tag = 'input', more = {}) => [h('label', { htmlFor: 'f-' + k }, label), h(tag, { id: 'f-' + k, value: d[k] || '', oninput: e => { d[k] = e.target.value; remember(); }, ...more })];
   const results = h('div', { className: 'pick' });
-  const paint = () => results.replaceChildren(...['yes', 'maybe', 'back', 'no', 'client', ...(d.how ? ['wait'] : [])].map(k => btn(C.RESULTS[k], () => { d.result = k; if (k === 'no') setFollow(''); remember(); paint(); }, '', { 'aria-pressed': String(d.result === k), style: `--c:${COLORS[k]}` }))); 
+  const paint = () => results.replaceChildren(...['yes', 'maybe', 'back', 'no', 'client', 'lost', ...(d.how ? ['wait'] : [])].map(k => btn(C.RESULTS[k], () => { d.result = k; if (k === 'no' || k === 'lost') setFollow(''); remember(); paint(); }, '', { 'aria-pressed': String(d.result === k), style: `--c:${COLORS[k]}` }))); 
   const hows = h('div', { className: 'pick' }), kinds = h('div', { className: 'pick' });
   const paintH = () => hows.replaceChildren(...[['', 'Visit'], ['call', 'Call'], ['text', 'Text']].map(([k, t]) => btn(t, () => { d.how = k; if (!k && d.result === 'wait') d.result = ''; remember(); paintH(); paint(); }, '', { 'aria-pressed': String((d.how || '') === k) })));
   const paintK = () => kinds.replaceChildren(...Object.entries(C.KINDS).map(([k, t]) => btn(t, () => { d.kind = k; remember(); paintK(); }, '', { 'aria-pressed': String(d.kind === k) })));
@@ -361,7 +363,7 @@ function openPlace(id, edit, how) {
     h('div', { style: 'display:flex;gap:12px;align-items:flex-start' }, dot(s), h('div', { style: 'flex:1' }, title, addr), btn('Close', () => closeSheet(), 'plain')),
     h('div', { className: 'row' }, nav && h('a', { className: 'btn main', href: nav, target: '_blank', rel: 'noopener' }, 'Drive there'),
       btn(inPlan ? 'Remove from today' : 'Add to today', () => { togglePlan(id); closeSheet(); toast(inPlan ? 'Removed from today.' : 'Added to today.'); }),
-      btn('Phone and hours', async e => { e.target.disabled = true; try { spend('contact'); const g = new Place({ id }); await g.fetchFields({ fields: ['nationalPhoneNumber', 'websiteURI', 'regularOpeningHours'] });
+      !isOwn(id) && btn('Phone and hours', async e => { e.target.disabled = true; try { spend('contact'); const g = new Place({ id }); await g.fetchFields({ fields: ['nationalPhoneNumber', 'websiteURI', 'regularOpeningHours'] });
         contactBox.replaceChildren(g.nationalPhoneNumber ? h('p', {}, h('a', { href: 'tel:' + g.nationalPhoneNumber.replace(/[^+\d]/g, '') }, g.nationalPhoneNumber)) : h('p', {}, 'No phone listed.'),
           /^https?:/.test(g.websiteURI || '') ? h('p', {}, h('a', { href: g.websiteURI, target: '_blank', rel: 'noopener' }, 'Website')) : '',
           h('p', { className: 'soft', style: 'white-space:pre-line' }, ((g.regularOpeningHours || {}).weekdayDescriptions || ['No hours listed.']).join('\n')));
@@ -382,7 +384,7 @@ function openPlace(id, edit, how) {
     [...r.visits].sort((a, b) => a.at < b.at ? 1 : -1).map(v => h('div', { className: 'visit' }, h('b', {}, `${niceDay(v.at)}, ${v.how || 'visit'}: ${C.RESULTS[v.result]}`), v.price || v.samples ? ` (${[v.price && 'price list', v.samples && 'samples'].filter(Boolean).join(' and ')})` : '', v.notes ? h('div', { style: 'white-space:pre-line' }, v.notes) : null,
       h('div', {}, btn('Edit', () => openPlace(id, v), 'plain'), ' ', btn('Delete', () => { const i = r.visits.indexOf(v); if (i < 0) return openPlace(id); r.visits.splice(i, 1); save(); refresh(); openPlace(id); toast('Entry deleted.', 'Undo', () => { r.visits.splice(i, 0, v); save(); refresh(); if (current === id) openPlace(id); }); }, 'plain')))),
     h('h2', {}, 'This place'), h('label', { htmlFor: 'f-label' }, 'Your own name for it (optional)'),
-    h('input', { id: 'f-label', value: r.label || '', onchange: e => { const x = own(id); x.label = e.target.value.trim(); save(); title.textContent = nameOf(id); refresh(); } }),
+    h('input', { id: 'f-label', value: r.label || '', onchange: e => { const x = own(id); x.label = e.target.value.trim() || (isOwn(id) ? x.label : ''); save(); title.textContent = nameOf(id); refresh(); } }),
     h('div', { className: 'row' }, btn(r.hidden ? 'Show this place again' : 'Hide: not a fit', () => { const x = own(id), was = x.hidden; x.hidden = !was; save(); closeSheet(); refresh(); toast(was ? 'Showing again.' : 'Hidden.', 'Undo', () => { x.hidden = was; save(); refresh(); }); })),
     h('p', { className: 'soft' }, 'Business details from Google Maps'));
 }
@@ -470,7 +472,7 @@ async function pickStops(z) {
   picked.forEach(own); setPlan([...todayPlan(), ...picked]); go('today');
 }
 function item(id, extra, n) {
-  const r = db.places[id] || { visits: [] }, l = live.get(id), s = C.status(r), b = h('b', {}, nameOf(id) || 'Loading name…'), sub = h('span', { className: 'soft' }, [C.RESULTS[s], extra || (l ? l.address.split(',')[0] : ''), r.contact].filter(Boolean).join(' · '));
+  const r = db.places[id] || { visits: [] }, l = live.get(id), s = C.status(r), b = h('b', {}, nameOf(id) || 'Loading name…'), sub = h('span', { className: 'soft' }, [C.RESULTS[s], extra || (l ? l.address.split(',')[0] : r.addr), r.contact].filter(Boolean).join(' · '));
   if (!nameOf(id)) details(id).then(() => b.textContent = nameOf(id)).catch(() => b.textContent = r.contact ? `Place of ${r.contact}` : 'Name not available offline');
   return h('button', { type: 'button', className: 'item', onclick: () => openPlace(id) }, dot(s, n), h('span', { className: 't' }, b, sub));
 }
@@ -496,51 +498,87 @@ function renderToday() {
 // ---- places ----
 let lf = 'visited', shown = 40;
 function renderPlaces() {
-  const f = [['visited', 'All visited'], ['client', 'Clients'], ['yes', 'Interested'], ['maybe', 'Maybe'], ['back', 'Come back'], ['no', 'Not interested'], ['new', 'Not visited'], ['hidden', 'Hidden']];
+  const f = [['visited', 'All visited'], ['client', 'Clients'], ['lost', 'Lost clients'], ['yes', 'Interested'], ['maybe', 'Maybe'], ['back', 'Come back'], ['no', 'Not interested'], ['new', 'Not visited'], ['hidden', 'Hidden']];
   $('listfilters').replaceChildren(...f.map(([k, t]) => pressed(t, lf === k, () => { lf = k; shown = 40; renderPlaces(); })));
   const q = C.norm($('q').value), ids = [...new Set([...Object.keys(db.places), ...(lf === 'new' ? db.zones.flatMap(z => z.ids || []).filter(id => live.has(id)) : [])])].filter(id => {
     const r = db.places[id] || { visits: [] }, s = C.status(r), l = live.get(id) || {};
     if (!!r.hidden !== (lf === 'hidden')) return false;
     if (lf === 'visited' ? s === 'new' : lf !== 'hidden' && s !== lf) return false;
     if (lf === 'new' && !db.opts.chains && C.isChain(nameOf(id))) return false;
-    return !q || C.norm([nameOf(id), l.address, r.contact, r.phone, ...r.visits.map(v => v.notes)].join(' ')).includes(q);
+    return !q || C.norm([nameOf(id), l.address, r.addr, r.contact, r.phone, ...r.visits.map(v => v.notes)].join(' ')).includes(q);
   }).sort((a, b) => { const x = C.latest(db.places[a]), y = C.latest(db.places[b]); return (y ? y.at : '').localeCompare(x ? x.at : '') || nameOf(a).localeCompare(nameOf(b)); });
   listIds = ids; if (wide.matches && view === 'places') drawMap();
   $('list').replaceChildren(...(ids.length ? ids.slice(0, shown).map(id => { const v = C.latest(db.places[id]); return item(id, v ? niceDay(v.at) : ''); }) : [h('p', { className: 'empty' }, q ? 'Nothing matches that search.' : lf === 'new' ? 'Open a zone on the map to load places.' : 'Nothing here yet.')]),
-    ids.length > shown ? btn('Show more', () => { shown += 40; renderPlaces(); }) : '', h('div', { className: 'row' }, btn('Add my old list', importList)), h('p', { className: 'soft' }, 'Business details from Google Maps'));
+    ids.length > shown ? btn('Show more', () => { shown += 40; renderPlaces(); }) : '', h('p', { className: 'soft' }, 'Business details from Google Maps'));
 }
 let qT; $('q').oninput = () => { clearTimeout(qT); qT = setTimeout(renderPlaces, 200); };
 
+// ---- a client list from a file or pasted text ----
+const BATCH = 40; // places to check at a time
+$('upload').onclick = () => importList();
 function importList() {
-  const t = h('textarea', { id: 'old', rows: 9, placeholder: 'Rosa’s Kitchen, Alameda Ave\nThe Corner Bar, Mesa St' });
-  openSheet(h('h1', {}, 'Add my old list'), h('p', {}, 'Paste one place per line. Adding the street helps find the right one. You check every match before it is saved.'), h('label', { htmlFor: 'old' }, 'Your list'), t,
-    h('div', { className: 'row' }, btn('Find these places', async e => {
-      const rows = [...new Set(t.value.split('\n').map(x => x.replace(/^[\s\-*•]+|^\s*\d+[.)]\s+/g, '').trim()).filter(Boolean))].slice(0, 150);
-      if (!rows.length) return toast('Paste your list first.');
-      if (!ready) return toast('Google Maps is not ready yet.');
-      e.target.disabled = true; const out = [];
-      for (const row of rows) {
-        e.target.textContent = `Finding ${out.length + 1} of ${rows.length}`;
-        try { out.push([row, await textSearch(row, 3)]); } catch (x) { toast(explain(x)); break; }
-      }
-      if (out.length) reviewList(out, rows.slice(out.length)); else { e.target.disabled = false; e.target.textContent = 'Find these places'; }
-    }, 'main'), btn('Cancel', () => closeSheet())));
+  const t = h('textarea', { id: 'old', rows: 7, placeholder: 'Current clients\nRosa’s Kitchen, Alameda Ave - juices every Monday\n\nLost clients\nThe Corner Bar, Mesa St - changed owner' });
+  const read = (rows, b) => { if (!rows.length) return toast('No places found in that list.'); if (!ready) return toast('Google Maps is not ready yet.'); findRows(rows, {}, b); };
+  const file = h('input', { type: 'file', id: 'listfile', className: 'sr', accept: '.xlsx,.xlsm,.csv,.tsv,.txt', onchange: async e => {
+    const f = e.target.files[0]; e.target.value = ''; if (!f) return;
+    try { read(await L.readFile(f, C.day()), pickFile); } catch (x) { toast(x.message); }
+  } });
+  const pickFile = btn('Choose a file', () => file.click(), 'main');
+  openSheet(h('h1', {}, 'Upload my client list'), h('p', {}, 'Use an Excel, CSV or text file with your visited places, current clients and lost clients. You check everything before it is saved.'),
+    h('p', { className: 'soft' }, 'Columns the app understands: Name, Address, Status, Date, Notes, Contact, Phone. Only Name is needed. Separate sheets or headings such as “Lost clients” work too.'),
+    file, h('div', { className: 'row' }, pickFile, btn('Get an example file', () => give('client-list-example.csv', 'text/csv', '\ufeffName,Address,Status,Date,Notes,Contact,Phone\r\nExample Kitchen,100 Example Ave,Current client,,Orders juices every Monday,Ana,\r\nExample Bar,200 Example St,Lost client,,Changed supplier,,\r\nExample Cafe,300 Example Rd,Visited,,Asked for a price list,,\r\n'))),
+    h('label', { htmlFor: 'old' }, 'Or paste your list'), t,
+    h('div', { className: 'row' }, btn('Use this text', e => read(L.fromText(t.value, C.day()), e.target)), btn('Cancel', () => closeSheet())));
 }
-function reviewList(out, rest) {
-  const pick = out.map(([, m]) => m[0] ? m[0].id : ''), all = new Map(out.flatMap(([, m]) => m).map(p => [p.id, p]));
-  const st = h('select', { id: 'oldres' }, ['maybe', 'yes', 'back', 'no', 'client'].map(k => h('option', { value: k }, C.RESULTS[k]))), at = h('input', { type: 'date', id: 'oldat', value: C.day(), max: C.day() });
-  openSheet(h('h1', {}, 'Check the matches'), h('p', {}, 'Fix any wrong match, or choose Skip.'),
-    out.map(([row, m], i) => [h('label', { htmlFor: 'm' + i }, row), h('select', { id: 'm' + i, onchange: e => pick[i] = e.target.value }, m.map(p => h('option', { value: p.id }, `${p.name}, ${p.address.split(',').slice(0, 2).join(',')}`)), h('option', { value: '' }, m.length ? 'Skip' : 'Not found: skip'))]).flat(),
-    rest.length ? h('p', { className: 'warn' }, `${rest.length} not searched yet. Copy these to try later: ${rest.join('; ')}`) : null,
-    h('h2', {}, 'Save them all as'), h('label', { htmlFor: 'oldres' }, 'Result (you can change each one later)'), st, h('label', { htmlFor: 'oldat' }, 'About when did you visit?'), at,
-    h('div', { className: 'row' }, btn('Save as visited', () => {
-      let n = 0, had = 0;
-      for (const id of new Set(pick.filter(Boolean))) {
-        live.set(id, all.get(id)); const r = own(id);
-        if (r.visits.length) { had++; continue; }
-        r.visits.push({ id: 'old-' + id, at: at.value || C.day(), result: st.value, price: false, notes: 'From my old list' }); n++;
+// Looks up one batch, then shows it. Rows about the same place share one search. keep = answers from the batch before.
+async function findRows(rows, keep, b) {
+  const groups = new Map();
+  for (const x of rows) { const q = [x.name, x.address].filter(Boolean).join(', '), k = C.norm(q); if (!groups.has(k)) groups.set(k, { q, rows: [] }); groups.get(k).rows.push(x); }
+  const all = [...groups.values()], now = all.slice(0, BATCH), done = [], was = b.textContent;
+  b.disabled = true;
+  for (const g of now) {
+    b.textContent = `Finding ${done.length + 1} of ${all.length}`;
+    try { g.found = await textSearch(g.q, 3); } catch (x) { toast(explain(x)); break; }
+    if (!b.isConnected || $('sheet').hidden) return; // closed while searching
+    done.push(g);
+  }
+  if (done.length) reviewList(done, all.slice(done.length).flatMap(g => g.rows), keep); else { b.disabled = false; b.textContent = was; }
+}
+function reviewList(groups, rest, keep) {
+  const some = groups.flatMap(g => g.rows), undecided = some.some(x => !x.result), undated = some.some(x => !x.at);
+  const pick = groups.map(g => { const m = g.found.find(p => L.alike(g.rows[0].name, p.name)); return m ? m.id : 'own'; });
+  const st = h('select', { id: 'oldres' }, ['maybe', 'yes', 'back', 'no', 'client', 'lost'].map(k => h('option', { value: k, selected: k === (keep.result || 'maybe') }, C.RESULTS[k])));
+  const at = h('input', { type: 'date', id: 'oldat', value: keep.at || C.day(), max: C.day() });
+  const rowBox = (x, i, k) => h('div', { style: 'margin-top:6px' },
+    h('select', { 'aria-label': `Status of ${x.name}`, id: `s${i}-${k}`, onchange: e => { x.result = e.target.value; } }, [['', 'Visited, no result given'], ...['client', 'lost', 'yes', 'maybe', 'back', 'no'].map(r => [r, C.RESULTS[r]])].map(([v, t]) => h('option', { value: v, selected: v === x.result }, t))),
+    x.at || x.notes ? h('p', { className: 'soft', style: 'white-space:pre-line;margin:4px 0 0' }, [x.at && niceDay(x.at), x.notes].filter(Boolean).join(': ')) : null);
+  openSheet(h('h1', {}, 'Check the matches'), h('p', {}, 'Fix any wrong match or status. Places without a match are saved, but have no pin on the map.'),
+    groups.map((g, i) => h('div', { className: 'zone' }, h('label', { htmlFor: 'm' + i, style: 'margin-top:4px' }, g.q),
+      h('select', { id: 'm' + i, onchange: e => { pick[i] = e.target.value; } }, [...g.found.map(p => [p.id, `${p.name}, ${p.address.split(',').slice(0, 2).join(',')}${p.closed ? ' (closed)' : ''}`]), ['own', 'No match: save without a pin'], ['', 'Skip: do not save']].map(([v, t]) => h('option', { value: v, selected: v === pick[i] }, t))),
+      g.rows.map((x, k) => rowBox(x, i, k)))),
+    undecided || undated ? h('h2', {}, 'For the ones your list does not say') : null,
+    undecided ? [h('label', { htmlFor: 'oldres' }, 'Visited, no result given: save as'), st] : null,
+    undated ? [h('label', { htmlFor: 'oldat' }, 'No date: about when was it?'), at] : null,
+    rest.length ? h('p', { className: 'soft', style: 'margin-top:14px' }, `${rest.length} more to check after this. Save first, then they come next.`) : null,
+    h('div', { className: 'row' }, btn(rest.length ? 'Save and continue' : 'Save my list', e => {
+      const byId = new Map();
+      groups.forEach((g, i) => {
+        if (!pick[i]) return;
+        const id = pick[i] === 'own' ? L.ownId(g.rows[0]) : pick[i], p = g.found.find(x => x.id === id);
+        if (p) live.set(id, p);
+        byId.set(id, [...byId.get(id) || [], ...g.rows]);
+      });
+      let n = 0;
+      for (const [id, rows] of byId) {
+        const r = own(id), l = live.get(id);
+        if (isOwn(id)) { r.label = r.label || rows[0].name; if (rows[0].address) r.addr = rows[0].address; }
+        if (!r.kind) r.kind = C.kindOf(l ? l.name : rows[0].name, l && l.type);
+        if (L.addRows(r, rows, { status: C.status(r), result: st.value, at: at.value || C.day(), newId: () => 'list-' + Date.now() + '-' + Math.random().toString(36).slice(2, 7) })) { n++; if (r.hidden) r.hidden = false; }
       }
-      if (save()) { closeSheet(); refresh(); toast(`${n} added.${had ? ` ${had} already had visits.` : ''}`); }
+      if (!save()) return;
+      refresh(); const same = byId.size - n;
+      toast(`${n} place${n === 1 ? '' : 's'} saved.${same ? ` ${same} already had the same entry.` : ''}`);
+      if (rest.length) findRows(rest, { result: st.value, at: at.value }, e.target); else closeSheet();
     }, 'main'), btn('Cancel', () => closeSheet())));
 }
 
@@ -550,7 +588,7 @@ function renderProgress() {
   const old = sync.state !== 'on' && db.dirty > 0 && Date.now() - (db.lastBackup || 0) > 7 * 864e5 && s.visited > 0;
   $('v-progress').replaceChildren(h('h1', {}, `${s.visited} place${s.visited === 1 ? '' : 's'} visited`),
     old ? h('div', { className: 'warn' }, 'Your visits are saved only in this browser on this device. Save a backup to keep them safe.') : '',
-    h('div', { className: 'figs' }, [[s.by.client || 0, 'clients'], [s.by.yes || 0, 'interested'], [s.monthVisits, 'visits this month'], [s.priceLists, 'have your price list'], [s.monthCalls, 'calls and texts this month'], [Object.values(db.places).filter(r => r.visits.some(v => v.samples)).length, 'got samples']].map(([n, t]) => h('div', {}, h('b', {}, String(n)), t))),
+    h('div', { className: 'figs' }, [[s.by.client || 0, 'clients'], [s.by.lost || 0, 'lost clients'], [s.by.yes || 0, 'interested'], [s.monthVisits, 'visits this month'], [s.priceLists, 'have your price list'], [s.monthCalls, 'calls and texts this month'], [Object.values(db.places).filter(r => r.visits.some(v => v.samples)).length, 'got samples']].map(([n, t]) => h('div', {}, h('b', {}, String(n)), t))),
     h('h2', {}, 'What works best'), C.patterns(db).length ? h('div', {}, C.patterns(db).slice(0, 6).map(p => h('div', { className: 'zone' }, h('b', {}, p.label), h('div', { className: 'bar' }, h('i', { style: `width:${100 * p.won / p.n}%` })), h('span', { className: 'soft' }, `${p.won} of ${p.n} interested or clients`)))) : h('p', { className: 'soft' }, 'After 3 visits to one kind of place or zone, this shows where you win the most interest.'),
     h('h2', {}, 'Zones'), h('div', {}, db.zones.length ? db.zones.map(z => { const c = C.coverage({ ids: visibleIds(z) }, db); return h('div', { className: 'zone' }, h('b', {}, z.name), h('div', { className: 'bar' }, h('i', { style: `width:${c.total ? 100 * c.done / c.total : 0}%` })), h('span', { className: 'soft' }, `${c.done} of ${c.total} visited `), btn('Open', () => { go('map'); if (z.id !== zoneId) pickZone(z.id); }, 'plain')); }) : h('p', {}, 'No zones yet. Draw one on the map.')),
     h('h2', {}, 'Phone and computer'), syncBox(),
@@ -576,7 +614,7 @@ async function restore(e) {
 function exportCsv() { // only your own notes, not Google's details
   const q = v => { v = String(v ?? ''); if (/^[=+\-@\t]/.test(v)) v = "'" + v; return `"${v.replace(/"/g, '""')}"`; };
   const rows = [['Your name for it', 'Contact', 'Phone or email', 'Date', 'How', 'Result', 'Price list left', 'Samples left', 'Kind of place', 'Could buy', 'Notes', 'Follow up', 'Google Maps link']];
-  for (const [id, r] of Object.entries(db.places)) for (const v of r.visits) rows.push([r.label, r.contact, r.phone, v.at, v.how || 'visit', C.RESULTS[v.result], v.price ? 'Yes' : 'No', v.samples ? 'Yes' : 'No', C.KINDS[r.kind] || '', (r.wants || []).join('; '), v.notes, r.follow, `https://www.google.com/maps/place/?q=place_id:${id}`]);
+  for (const [id, r] of Object.entries(db.places)) for (const v of r.visits) rows.push([r.label, r.contact, r.phone, v.at, v.how || 'visit', C.RESULTS[v.result], v.price ? 'Yes' : 'No', v.samples ? 'Yes' : 'No', C.KINDS[r.kind] || '', (r.wants || []).join('; '), v.notes, r.follow, isOwn(id) ? '' : `https://www.google.com/maps/place/?q=place_id:${id}`]);
   give(`visits-${C.day()}.csv`, 'text/csv', '\ufeff' + rows.map(r => r.map(q).join(',')).join('\r\n'));
 }
 function setup(problem) {

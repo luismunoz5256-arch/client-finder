@@ -77,7 +77,7 @@
 
   // ---- visits ----
   const RESULTS = {
-    client: 'Client', yes: 'Interested', maybe: 'Maybe', no: 'Not interested', back: 'Come back', wait: 'No answer yet', new: 'Not visited'
+    client: 'Client', lost: 'Lost client', yes: 'Interested', maybe: 'Maybe', no: 'Not interested', back: 'Come back', wait: 'No answer yet', new: 'Not visited'
   };
   const latest = rec => (rec && rec.visits || []).reduce((a, v) => !a || v.at >= a.at ? v : a, null);
   // "No answer yet" to a call or text does not change what we know about a place.
@@ -107,7 +107,7 @@
   const planIds = (db, today) => (db.plan.ids || []).filter(id => db.plan.date === today || !((db.places[id] || {}).visits || []).some(v => v.at >= db.plan.date && v.at < today));
 
   // Which saved or found places match a map filter.
-  const FILTERS = { all: 'All', new: 'Not visited', plan: 'Planned', visited: 'Visited', client: 'Clients', yes: 'Interested', maybe: 'Maybe', back: 'Come back', due: 'Follow-up due', price: 'Has price list', samples: 'Has samples', no: 'Not interested' };
+  const FILTERS = { all: 'All', new: 'Not visited', plan: 'Planned', visited: 'Visited', client: 'Clients', lost: 'Lost clients', yes: 'Interested', maybe: 'Maybe', back: 'Come back', due: 'Follow-up due', price: 'Has price list', samples: 'Has samples', no: 'Not interested' };
   function matches(filter, id, db, today) {
     const r = db.places[id], s = status(r);
     if (filter === 'all') return true;
@@ -150,12 +150,12 @@
   const daysBetween = (a, b) => { const f = s => { const [y, m, d] = s.split('-').map(Number); return Date.UTC(y, m - 1, d); }; return Math.round((f(b) - f(a)) / 864e5); };
   const ago = n => n <= 0 ? 'today' : n === 1 ? 'yesterday' : `${n} days ago`;
 
-  // When and why to contact a place again. Clients send their own orders, so only a date you set brings them up.
+  // When and why to contact a place again. Clients send their own orders and lost clients are your call, so only a date you set brings them up.
   function lead(r, today) {
     const s = status(r), last = latest(r);
     if (!last || r.hidden) return null;
     if (r.follow) return { due: r.follow, late: daysBetween(r.follow, today), score: 8, why: 'You set this follow-up' };
-    if (s === 'client') return null;
+    if (s === 'client' || s === 'lost') return null;
     const v = [...r.visits].sort((a, b) => a.at < b.at ? 1 : a.at > b.at ? -1 : (b.u || 0) - (a.u || 0));
     let cold = 0; for (const x of v) { if (x.result === 'yes' || x.result === 'maybe') break; cold++; }
     if (cold >= RULES.giveUp) return null;
@@ -230,7 +230,7 @@
       if (!mine) { db.places[id] = r; continue; }
       const seen = new Set(mine.visits.map(v => v.id));
       mine.visits.push(...r.visits.filter(v => !seen.has(v.id)));
-      for (const k of ['label', 'contact', 'phone', 'follow', 'hidden', 'wants', 'kind']) if (mine[k] === undefined || mine[k] === '') { if (r[k] !== undefined) mine[k] = r[k]; }
+      for (const k of ['label', 'contact', 'phone', 'follow', 'hidden', 'wants', 'kind', 'addr']) if (mine[k] === undefined || mine[k] === '') { if (r[k] !== undefined) mine[k] = r[k]; }
     }
     if (add.prefs && add.prefs.start && !(db.prefs && db.prefs.start)) db.prefs = add.prefs;
     const zs = new Set(db.zones.map(z => z.id));
